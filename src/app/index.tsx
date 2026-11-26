@@ -8,8 +8,8 @@ import {
   StatusBar,
   ScrollView,
   Alert,
-  Linking,
   PanResponder,
+  Modal,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import * as Location from 'expo-location';
@@ -17,21 +17,13 @@ import { useAudioRecorder, AudioModule, RecordingPresets } from 'expo-audio';
 import { BottomTabInset } from '@/constants/theme';
 
 type Step = 1 | 2 | 3 | 3.5 | 4;
-type CallStatus = '발신 중' | '의사 확인 중' | '수락' | '거절';
-type EmergencyType = '심정지' | '중증외상' | '급성심근경색' | '뇌졸중';
+type CallStatus = '발신 중' | '대기' | '수락' | '거절';
 
-interface PatientInfo {
-  age: number | null;
-  sex: 'M' | 'F' | null;
-  consciousness: string;
-  cpr: boolean;
-  cpr_minutes: number | null;
-  blood_pressure: string | null;
-  medications: string[];
-  surgery_history: string[];
-  emergency_type: EmergencyType;
-  onset_time: string | null;
-  missing_fields: string[];
+interface ClassificationResult {
+  condition: string;
+  requiredFacilities: string[];
+  transcript: string;
+  urgencyLabel: string;
 }
 
 interface HospitalCall {
@@ -43,7 +35,6 @@ interface HospitalCall {
   distance: number;
   etaMin: number;
   status: CallStatus;
-  rejectReason?: string;
 }
 
 const JINJU_HOSPITALS = [
@@ -100,57 +91,99 @@ function getDistanceKm(lat1: number, lon1: number, lat2: number, lon2: number): 
 
 export default function HomeScreen() {
   const [step, setStep] = useState<Step>(1);
+  const [isNightMode, setIsNightMode] = useState(true);
 
-  const [locationText, setLocationText] = useState('진주시 GPS 위치 탐색 중...');
   const [coords, setCoords] = useState<{ lat: number; lng: number }>({
     lat: 35.1799,
     lng: 128.1076,
   });
 
   const audioRecorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
-  const [audioUri, setAudioUri] = useState<string | null>(null);
   const [isRecording, setIsRecording] = useState(false);
-  const [recordingMode, setRecordingMode] = useState<'initial' | 'supplement'>('initial');
-  const [transcript, setTranscript] = useState('');
-  const [patientInfo, setPatientInfo] = useState<PatientInfo | null>(null);
+  const [aiResult, setAiResult] = useState<ClassificationResult | null>(null);
 
   const [callSeconds, setCallSeconds] = useState(0);
   const [hospitals, setHospitals] = useState<HospitalCall[]>([]);
   const [selectedHospital, setSelectedHospital] = useState<HospitalCall | null>(null);
-  const [isDirectCallMode, setIsDirectCallMode] = useState(false);
+  const [waitSeconds, setWaitSeconds] = useState(0);
 
+  const [totalEtaSec, setTotalEtaSec] = useState(240);
   const [arrivalSec, setArrivalSec] = useState(240);
   const [callDurationSec, setCallDurationSec] = useState(0);
   const [isMicOn, setIsMicOn] = useState(true);
   const [isSpeakerOn, setIsSpeakerOn] = useState(true);
+  const [showEndModal, setShowEndModal] = useState(false);
+
+  const theme = {
+    bg: isNightMode ? '#000000' : '#FFFFFF',
+    card: isNightMode ? '#0D0E11' : '#F4F5F7',
+    cardElevated: isNightMode ? '#141619' : '#FFFFFF',
+    border: isNightMode ? '#262930' : '#D1D5DB',
+    text: isNightMode ? '#FFFFFF' : '#000000',
+    subText: isNightMode ? '#A1A1AA' : '#4B5563',
+    pillBg: isNightMode ? '#141619' : '#E5E7EB',
+  };
 
   const pulseAnim = useRef(new Animated.Value(1)).current;
 
-  const [sliderWidth, setSliderWidth] = useState(0);
-  const slideAnim = useRef(new Animated.Value(0)).current;
-  const maxSlideRef = useRef(0);
-  maxSlideRef.current = Math.max(0, sliderWidth - 54);
+  const [callSliderW, setCallSliderW] = useState(0);
+  const callSlideAnim = useRef(new Animated.Value(0)).current;
+  const maxCallSlideRef = useRef(0);
+  maxCallSlideRef.current = Math.max(0, callSliderW - 68);
 
-  const panResponder = useRef(
+  const startCallPanResponder = useRef(
     PanResponder.create({
       onStartShouldSetPanResponder: () => true,
       onMoveShouldSetPanResponder: () => true,
-      onPanResponderMove: (_, gestureState) => {
-        const clampedX = Math.max(0, Math.min(gestureState.dx, maxSlideRef.current));
-        slideAnim.setValue(clampedX);
+      onPanResponderMove: (_, g) => {
+        const x = Math.max(0, Math.min(g.dx, maxCallSlideRef.current));
+        callSlideAnim.setValue(x);
       },
-      onPanResponderRelease: (_, gestureState) => {
-        if (maxSlideRef.current > 0 && gestureState.dx >= maxSlideRef.current * 0.8) {
-          Animated.timing(slideAnim, {
-            toValue: maxSlideRef.current,
+      onPanResponderRelease: (_, g) => {
+        if (maxCallSlideRef.current > 0 && g.dx >= maxCallSlideRef.current * 0.75) {
+          Animated.timing(callSlideAnim, {
+            toValue: maxCallSlideRef.current,
             duration: 120,
             useNativeDriver: false,
           }).start(() => {
-            Alert.alert('통화 종료', '병원과의 직통 통화가 종료되었습니다.');
-            slideAnim.setValue(0);
+            callSlideAnim.setValue(0);
+            setStep(2);
           });
         } else {
-          Animated.spring(slideAnim, {
+          Animated.spring(callSlideAnim, {
+            toValue: 0,
+            useNativeDriver: false,
+          }).start();
+        }
+      },
+    })
+  ).current;
+
+  const [endCallSliderW, setEndCallSliderW] = useState(0);
+  const endCallSlideAnim = useRef(new Animated.Value(0)).current;
+  const maxEndCallSlideRef = useRef(0);
+  maxEndCallSlideRef.current = Math.max(0, endCallSliderW - 64);
+
+  const endCallPanResponder = useRef(
+    PanResponder.create({
+      onStartShouldSetPanResponder: () => true,
+      onMoveShouldSetPanResponder: () => true,
+      onPanResponderMove: (_, g) => {
+        const x = Math.max(0, Math.min(g.dx, maxEndCallSlideRef.current));
+        endCallSlideAnim.setValue(x);
+      },
+      onPanResponderRelease: (_, g) => {
+        if (maxEndCallSlideRef.current > 0 && g.dx >= maxEndCallSlideRef.current * 0.75) {
+          Animated.timing(endCallSlideAnim, {
+            toValue: maxEndCallSlideRef.current,
+            duration: 120,
+            useNativeDriver: false,
+          }).start(() => {
+            Alert.alert('통화 종료', '병원 직통 통화가 종료되었습니다.');
+            endCallSlideAnim.setValue(0);
+          });
+        } else {
+          Animated.spring(endCallSlideAnim, {
             toValue: 0,
             useNativeDriver: false,
           }).start();
@@ -168,13 +201,12 @@ export default function HomeScreen() {
 
     Animated.timing(holdAnim, {
       toValue: 1,
-      duration: 800,
+      duration: 1000,
       useNativeDriver: false,
     }).start(({ finished }) => {
       if (finished) {
         setPressingId(null);
         holdAnim.setValue(0);
-        setIsDirectCallMode(false);
         setSelectedHospital(hospital);
         setStep(3.5);
       }
@@ -187,32 +219,46 @@ export default function HomeScreen() {
     setPressingId(null);
   };
 
+  const [isEndingMission, setIsEndingMission] = useState(false);
+  const missionHoldAnim = useRef(new Animated.Value(0)).current;
+
+  const handleMissionHoldStart = () => {
+    setIsEndingMission(true);
+    missionHoldAnim.setValue(0);
+
+    Animated.timing(missionHoldAnim, {
+      toValue: 1,
+      duration: 1500,
+      useNativeDriver: false,
+    }).start(({ finished }) => {
+      if (finished) {
+        setIsEndingMission(false);
+        missionHoldAnim.setValue(0);
+        setShowEndModal(false);
+        resetAllToHome();
+      }
+    });
+  };
+
+  const handleMissionHoldEnd = () => {
+    missionHoldAnim.stopAnimation();
+    missionHoldAnim.setValue(0);
+    setIsEndingMission(false);
+  };
+
   useEffect(() => {
     (async () => {
       try {
         const { status } = await Location.requestForegroundPermissionsAsync();
-        if (status !== 'granted') {
-          setLocationText('진주시 기본 좌표 적용 (GPS 권한 필요)');
-          return;
-        }
-
+        if (status !== 'granted') return;
         const currentLoc = await Location.getCurrentPositionAsync({
           accuracy: Location.Accuracy.Balanced,
         });
-        const { latitude, longitude } = currentLoc.coords;
-        setCoords({ lat: latitude, lng: longitude });
-
-        const addressList = await Location.reverseGeocodeAsync({ latitude, longitude });
-        if (addressList.length > 0) {
-          const addr = addressList[0];
-          const areaName = `${addr.city || addr.region || '진주시'} ${addr.district || addr.street || ''}`.trim();
-          setLocationText(`🟢 GPS 수신 (${areaName})`);
-        } else {
-          setLocationText(`🟢 GPS 수신 (${latitude.toFixed(4)}, ${longitude.toFixed(4)})`);
-        }
-      } catch (e) {
-        setLocationText('🟡 진주시 기본 좌표 적용 (실내 수신 약함)');
-      }
+        setCoords({
+          lat: currentLoc.coords.latitude,
+          lng: currentLoc.coords.longitude,
+        });
+      } catch (e) {}
     })();
   }, []);
 
@@ -220,8 +266,8 @@ export default function HomeScreen() {
     if (isRecording) {
       Animated.loop(
         Animated.sequence([
-          Animated.timing(pulseAnim, { toValue: 1.25, duration: 650, useNativeDriver: true }),
-          Animated.timing(pulseAnim, { toValue: 1, duration: 650, useNativeDriver: true }),
+          Animated.timing(pulseAnim, { toValue: 1.08, duration: 600, useNativeDriver: true }),
+          Animated.timing(pulseAnim, { toValue: 1, duration: 600, useNativeDriver: true }),
         ])
       ).start();
     } else {
@@ -234,7 +280,6 @@ export default function HomeScreen() {
     if (step !== 2) return;
 
     setCallSeconds(0);
-
     const calculatedList: HospitalCall[] = JINJU_HOSPITALS.map((h) => {
       const dist = getDistanceKm(coords.lat, coords.lng, h.lat, h.lng);
       const eta = Math.max(2, Math.round((dist / 45) * 60));
@@ -253,25 +298,23 @@ export default function HomeScreen() {
     }, 1000);
 
     const t1 = setTimeout(() => {
-      setHospitals((prev) =>
-        prev.map((h) =>
-          h.id === 'h4' ? { ...h, status: '거절', rejectReason: '당직 전문의 부재' } : h
-        )
-      );
+      setHospitals((prev) => prev.map((h) => (h.id === 'h3' ? { ...h, status: '거절' } : h)));
     }, 1500);
 
     const t2 = setTimeout(() => {
-      setHospitals((prev) =>
-        prev.map((h) => (h.id === 'h1' ? { ...h, status: '의사 확인 중' } : h))
-      );
+      setHospitals((prev) => prev.map((h) => (h.id === 'h4' ? { ...h, status: '거절' } : h)));
     }, 2200);
 
     const t3 = setTimeout(() => {
-      setHospitals((prev) => prev.map((h) => (h.id === 'h2' ? { ...h, status: '수락' } : h)));
-    }, 3200);
+      setHospitals((prev) => prev.map((h) => (h.id === 'h1' ? { ...h, status: '수락' } : h)));
+    }, 3000);
 
     const t4 = setTimeout(() => {
-      setHospitals((prev) => prev.map((h) => (h.id === 'h1' ? { ...h, status: '수락' } : h)));
+      setHospitals((prev) =>
+        prev.map((h) =>
+          h.id === 'h2' ? { ...h, status: '수락' } : h.id === 'h5' ? { ...h, status: '거절' } : h
+        )
+      );
     }, 4500);
 
     return () => {
@@ -284,10 +327,21 @@ export default function HomeScreen() {
   }, [step, coords]);
 
   useEffect(() => {
+    if (step !== 3) return;
+    setWaitSeconds(0);
+    const interval = setInterval(() => {
+      setWaitSeconds((prev) => prev + 1);
+    }, 1000);
+    return () => clearInterval(interval);
+  }, [step]);
+
+  useEffect(() => {
     if (step !== 3.5) return;
     const t = setTimeout(() => {
       if (selectedHospital) {
-        setArrivalSec(selectedHospital.etaMin * 60);
+        const sec = selectedHospital.etaMin * 60;
+        setTotalEtaSec(sec);
+        setArrivalSec(sec);
       }
       setStep(4);
     }, 2000);
@@ -297,7 +351,7 @@ export default function HomeScreen() {
   useEffect(() => {
     if (step !== 4) return;
     setCallDurationSec(0);
-    slideAnim.setValue(0);
+    endCallSlideAnim.setValue(0);
     const interval = setInterval(() => {
       setArrivalSec((prev) => (prev > 0 ? prev - 1 : 0));
       setCallDurationSec((prev) => prev + 1);
@@ -314,8 +368,8 @@ export default function HomeScreen() {
   const renderStepHeader = (title: string, currentNum: number) => (
     <View style={styles.topNav}>
       <View style={styles.topNavRow}>
-        <Text style={styles.topNavTitle}>{title}</Text>
-        <Text style={styles.topNavStep}>{currentNum} / 4</Text>
+        <Text style={[styles.topNavTitle, { color: theme.text }]}>{title}</Text>
+        <Text style={[styles.topNavStep, { color: theme.subText }]}>{currentNum} / 4</Text>
       </View>
       <View style={styles.progressBarRow}>
         {[1, 2, 3, 4].map((num) => (
@@ -323,8 +377,9 @@ export default function HomeScreen() {
             key={num}
             style={[
               styles.progressSegment,
-              num < currentNum && styles.progressDone,
-              num === currentNum && styles.progressCurrent,
+              { backgroundColor: isNightMode ? '#262930' : '#E5E7EB' },
+              num < currentNum && { backgroundColor: '#22C55E' },
+              num === currentNum && { backgroundColor: isNightMode ? '#FFFFFF' : '#111827' },
             ]}
           />
         ))}
@@ -332,7 +387,7 @@ export default function HomeScreen() {
     </View>
   );
 
-  const handleMicPress = async (mode: 'initial' | 'supplement' = 'initial') => {
+  const handleMicToggle = async () => {
     try {
       if (!isRecording) {
         const status = await AudioModule.requestRecordingPermissionsAsync();
@@ -340,384 +395,345 @@ export default function HomeScreen() {
           Alert.alert('권한 필요', '설정에서 마이크 권한을 허용해 주세요.');
           return;
         }
-
         await audioRecorder.prepareToRecordAsync();
         audioRecorder.record();
-
-        setRecordingMode(mode);
-        if (mode === 'initial') {
-          setAudioUri(null);
-          setTranscript('');
-          setPatientInfo(null);
-        }
         setIsRecording(true);
       } else {
         setIsRecording(false);
         await audioRecorder.stop();
-        const uri = audioRecorder.uri;
-        setAudioUri(uri);
-        console.log('생성된 실제 녹음 파일(.m4a):', uri);
+        console.log('실제 녹음 완료(.m4a):', audioRecorder.uri);
 
-        if (recordingMode === 'initial') {
-          setTranscript('60대 남성, 의식 무반응이고 CPR 5분째 진행 중입니다.');
-          setPatientInfo({
-            age: 65,
-            sex: 'M',
-            consciousness: '무반응',
-            cpr: true,
-            cpr_minutes: 5,
-            blood_pressure: null,
-            medications: [],
-            surgery_history: [],
-            emergency_type: '심정지',
-            onset_time: null,
-            missing_fields: ['복용약', '수술력', '발생 시각'],
-          });
-        } else {
-          setTranscript(
-            '60대 남성, 의식 무반응이고 CPR 5분째 진행 중입니다. (추가: 와파린 복용 중, 심장 스텐트 수술력, 10분 전 발생)'
-          );
-          setPatientInfo((prev) =>
-            prev
-              ? {
-                  ...prev,
-                  medications: ['와파린'],
-                  surgery_history: ['심장 스텐트'],
-                  onset_time: '10분 전',
-                  missing_fields: [],
-                }
-              : null
-          );
-        }
+        setAiResult({
+          urgencyLabel: '긴급 · AI 분류',
+          condition: '중독 · 약물',
+          requiredFacilities: ['해독 처치', '중환자실(ICU)'],
+          transcript: '“30대 남성, 약물 과다복용 의심. 의식 저하, 호흡 얕음.”',
+        });
       }
-    } catch (err) {
-      console.error('마이크 녹음 오류:', err);
+    } catch (e) {
+      console.error('마이크 오류:', e);
       setIsRecording(false);
     }
   };
 
-  const handleDirectCall = (hospital: HospitalCall) => {
-    Alert.alert(
-      '직접 전화 연결',
-      `${hospital.name}의 AI 자동 발신을 즉시 중단하고 구급대원이 직접 연결하시겠습니까?`,
-      [
-        { text: '취소', style: 'cancel' },
-        {
-          text: '직접 연결',
-          onPress: () => {
-            setIsDirectCallMode(true);
-            setSelectedHospital(hospital);
-            setStep(3.5);
-          },
-        },
-      ]
-    );
-  };
-
   const resetAllToHome = () => {
     setIsRecording(false);
-    setAudioUri(null);
-    setTranscript('');
-    setPatientInfo(null);
+    setAiResult(null);
     setSelectedHospital(null);
-    setIsDirectCallMode(false);
     setPressingId(null);
     holdAnim.setValue(0);
-    slideAnim.setValue(0);
+    callSlideAnim.setValue(0);
+    endCallSlideAnim.setValue(0);
     setStep(1);
   };
 
   if (step === 1) {
-    const hasResult = patientInfo !== null;
     return (
-      <SafeAreaView style={styles.container}>
-        <StatusBar barStyle="light-content" />
-        {renderStepHeader('환자 상태', 1)}
+      <SafeAreaView style={[styles.container, { backgroundColor: theme.bg }]}>
+        <StatusBar barStyle={isNightMode ? 'light-content' : 'dark-content'} />
+        {renderStepHeader('AI 음성 호출', 1)}
 
-        <View style={styles.teamBar}>
-          <View style={styles.badge119}>
-            <Text style={styles.badge119Text}>119</Text>
-          </View>
-          <View style={{ flex: 1 }}>
-            <Text style={styles.teamName}>진주소방서 구급대 · 민선규 대원</Text>
-            <Text style={styles.gpsStatusText}>{locationText}</Text>
-          </View>
-          <View style={styles.nightBadge}>
-            <Text style={styles.nightBadgeText}>🌙 야간</Text>
-          </View>
-        </View>
-
-        <ScrollView
-          style={{ flex: 1 }}
-          contentContainerStyle={styles.centerSection}
-          showsVerticalScrollIndicator={false}
-        >
-          <Text style={styles.guideTitle}>
-            {isRecording
-              ? recordingMode === 'supplement'
-                ? '누락된 항목을 말씀해 주세요'
-                : '환자 상태를 말씀해 주세요'
-              : hasResult
-              ? `AI 4대 응급 분류: [${patientInfo.emergency_type}]`
-              : '음성으로 환자 상태를 입력하세요'}
-          </Text>
-          <Text style={styles.guideSub}>
-            {isRecording
-              ? '말씀이 끝나면 [녹음 완료] 버튼을 눌러주세요'
-              : hasResult
-              ? 'AI가 추출한 환자 정보를 확인하고 필요 시 보완하세요'
-              : '나이, 의식, 처치, 복용약, 수술력을 말하면 AI가 구조화합니다'}
-          </Text>
-
-          <View style={styles.micContainer}>
-            {isRecording && (
-              <Animated.View style={[styles.pulseRing, { transform: [{ scale: pulseAnim }] }]} />
-            )}
-            <TouchableOpacity
-              activeOpacity={0.8}
-              style={[
-                styles.micButton,
-                isRecording
-                  ? styles.micButtonRecording
-                  : hasResult
-                  ? styles.micButtonDone
-                  : styles.micButtonIdle,
-              ]}
-              onPress={() => handleMicPress('initial')}
-            >
-              <Text style={styles.micIcon}>{isRecording ? '⏹️' : hasResult ? '🔄' : '🎙️'}</Text>
-              <Text style={styles.micLabel}>
-                {isRecording ? '녹음 완료' : hasResult ? '처음부터 다시' : '음성 녹음 시작'}
-              </Text>
-            </TouchableOpacity>
+        <View style={styles.teamHeaderRow}>
+          <View style={styles.teamLeft}>
+            <View style={styles.badge119}>
+              <Text style={styles.badge119Text}>119</Text>
+            </View>
+            <View>
+              <Text style={[styles.teamName, { color: theme.text }]}>진주소방서 구급대</Text>
+              <Text style={[styles.memberName, { color: theme.subText }]}>민선규 구급대원</Text>
+            </View>
           </View>
 
-          <View style={styles.resultBox}>
-            {isRecording ? (
-              <Text style={styles.listeningText}>🔴 실시간 음성 녹음 중... (.m4a 생성 중)</Text>
-            ) : hasResult ? (
-              <>
-                <Text style={styles.transcriptText}>"{transcript}"</Text>
-
-                <View style={styles.schemaGrid}>
-                  <View style={styles.schemaChip}>
-                    <Text style={styles.schemaLabel}>분류</Text>
-                    <Text style={styles.schemaValueUrgent}>{patientInfo.emergency_type}</Text>
-                  </View>
-                  <View style={styles.schemaChip}>
-                    <Text style={styles.schemaLabel}>환자</Text>
-                    <Text style={styles.schemaValue}>
-                      {patientInfo.age ? `${patientInfo.age}세` : '미상'} ·{' '}
-                      {patientInfo.sex === 'M' ? '남' : patientInfo.sex === 'F' ? '여' : '미상'}
-                    </Text>
-                  </View>
-                  <View style={styles.schemaChip}>
-                    <Text style={styles.schemaLabel}>의식/처치</Text>
-                    <Text style={styles.schemaValue}>
-                      {patientInfo.consciousness}
-                      {patientInfo.cpr ? ` · CPR ${patientInfo.cpr_minutes || ''}분` : ''}
-                    </Text>
-                  </View>
-                  <View style={styles.schemaChip}>
-                    <Text style={styles.schemaLabel}>복용약/수술력</Text>
-                    <Text style={styles.schemaValue}>
-                      {patientInfo.medications.length > 0
-                        ? patientInfo.medications.join(', ')
-                        : '미확인'}{' '}
-                      /{' '}
-                      {patientInfo.surgery_history.length > 0
-                        ? patientInfo.surgery_history.join(', ')
-                        : '미확인'}
-                    </Text>
-                  </View>
-                </View>
-
-                {patientInfo.missing_fields.length > 0 && (
-                  <View style={styles.missingBox}>
-                    <Text style={styles.missingTitle}>
-                      ❓ AI 되묻기: [{patientInfo.missing_fields.join(', ')}] 정보가 비어 있습니다.
-                    </Text>
-                    <TouchableOpacity
-                      style={styles.supplementBtn}
-                      onPress={() => handleMicPress('supplement')}
-                    >
-                      <Text style={styles.supplementBtnText}>🎙️ 누락 정보 추가 녹음하기</Text>
-                    </TouchableOpacity>
-                  </View>
-                )}
-
-                {audioUri && (
-                  <Text style={styles.audioFileText}>
-                    📎 녹음 파일 저장됨: {audioUri.split('/').pop()}
-                  </Text>
-                )}
-              </>
-            ) : (
-              <Text style={styles.placeholderText}>
-                버튼을 누르고 환자 증상을 말씀해 주세요
-              </Text>
-            )}
-          </View>
-        </ScrollView>
-
-        {hasResult && patientInfo.emergency_type === '심정지' && !isRecording && (
           <TouchableOpacity
-            style={styles.directPriorityBtn}
-            onPress={() => {
-              const nearest = [...JINJU_HOSPITALS]
-                .map((h) => {
-                  const dist = getDistanceKm(coords.lat, coords.lng, h.lat, h.lng);
-                  return {
-                    ...h,
-                    distance: dist,
-                    etaMin: Math.max(2, Math.round((dist / 45) * 60)),
-                    status: '수락' as CallStatus,
-                  };
-                })
-                .sort((a, b) => a.distance - b.distance)[0];
-              handleDirectCall(nearest);
-            }}
+            style={[
+              styles.nightToggleBtn,
+              { backgroundColor: theme.cardElevated, borderColor: theme.border },
+            ]}
+            onPress={() => setIsNightMode(!isNightMode)}
           >
-            <Text style={styles.directPriorityBtnText}>
-              ⚡ 심정지 최단거리 병원 즉시 직접 전화 모드
+            <Text style={[styles.nightToggleText, { color: theme.text }]}>
+              {isNightMode ? '🌙 야간' : '☀️ 주간'}
             </Text>
           </TouchableOpacity>
-        )}
+        </View>
 
-        <TouchableOpacity
-          style={[styles.primaryBtn, hasResult && !isRecording && styles.primaryBtnActive]}
-          disabled={!hasResult || isRecording}
-          onPress={() => {
-            setIsDirectCallMode(false);
-            setStep(2);
-          }}
-        >
-          <Text style={styles.primaryBtnText}>
-            {hasResult && !isRecording
-              ? `>>> [${patientInfo.emergency_type}] AI 병원 호출 시작`
-              : '먼저 환자 상태를 녹음하세요'}
-          </Text>
-        </TouchableOpacity>
+        {!aiResult ? (
+          <View style={styles.voiceIdleWrapper}>
+            <View style={styles.voiceGuideBlock}>
+              <Text style={[styles.voiceTitle, { color: theme.text }]}>
+                {isRecording ? '환자 상태를 듣고 있습니다' : '환자 상태를 말하세요'}
+              </Text>
+              <Text style={[styles.voiceSub, { color: theme.subText }]}>
+                나이 · 성별 · 주요 증상
+              </Text>
+              <Text style={[styles.voiceExample, { color: theme.subText }]}>
+                예) “30대 남성, 약물 과다복용, 의식 저하”
+              </Text>
+            </View>
+
+            <View style={styles.bigMicArea}>
+              <Animated.View style={{ transform: [{ scale: pulseAnim }] }}>
+                <TouchableOpacity
+                  activeOpacity={0.85}
+                  style={[
+                    styles.bigMicCircle,
+                    { backgroundColor: isRecording ? '#E11D48' : '#56B4F9' },
+                  ]}
+                  onPress={handleMicToggle}
+                >
+                  <Text style={styles.bigMicEmoji}>{isRecording ? '⏹' : '🎙️'}</Text>
+                  <Text
+                    style={[
+                      styles.bigMicLabel,
+                      { color: isRecording ? '#FFFFFF' : '#05080D' },
+                    ]}
+                  >
+                    {isRecording ? '녹음 끝내기' : '눌러서 말하기'}
+                  </Text>
+                </TouchableOpacity>
+              </Animated.View>
+            </View>
+
+            <View style={styles.dotWaveRow}>
+              {Array.from({ length: 20 }).map((_, idx) => (
+                <View
+                  key={idx}
+                  style={[
+                    styles.dotWaveItem,
+                    {
+                      backgroundColor: isRecording
+                        ? idx % 2 === 0
+                          ? '#E11D48'
+                          : '#F87171'
+                        : isNightMode
+                        ? '#2E323B'
+                        : '#CBD5E1',
+                    },
+                  ]}
+                />
+              ))}
+            </View>
+
+            <View
+              style={[
+                styles.bottomSpeechBox,
+                { backgroundColor: theme.card, borderColor: theme.border },
+              ]}
+            >
+              <Text style={[styles.bottomSpeechText, { color: theme.subText }]}>
+                {isRecording
+                  ? '🔴 음성 인식 중... 말씀 후 버튼을 다시 누르세요'
+                  : '말씀하시면 여기에 글자로 나옵니다'}
+              </Text>
+            </View>
+          </View>
+        ) : (
+          <View style={styles.resultWrapper}>
+            <View style={[styles.aiResultCard, { backgroundColor: theme.card }]}>
+              <View>
+                <Text style={styles.urgencyBadgeText}>◆ {aiResult.urgencyLabel}</Text>
+                <Text style={[styles.conditionHugeText, { color: theme.text }]}>
+                  {aiResult.condition}
+                </Text>
+
+                <Text style={[styles.facilityHeading, { color: theme.subText }]}>필요 시설</Text>
+                <View style={styles.facilityChipRow}>
+                  {aiResult.requiredFacilities.map((fac) => (
+                    <View
+                      key={fac}
+                      style={[
+                        styles.facilityChip,
+                        { backgroundColor: theme.cardElevated, borderColor: theme.border },
+                      ]}
+                    >
+                      <Text style={[styles.facilityChipText, { color: theme.text }]}>{fac}</Text>
+                    </View>
+                  ))}
+                </View>
+              </View>
+
+              <View
+                style={[
+                  styles.transcriptDividerSection,
+                  { borderTopColor: isNightMode ? '#22252A' : '#E5E7EB' },
+                ]}
+              >
+                <Text style={[styles.confirmedTranscript, { color: theme.text }]}>
+                  {aiResult.transcript}
+                </Text>
+              </View>
+            </View>
+
+            <TouchableOpacity
+              style={[
+                styles.reRecordBtn,
+                { backgroundColor: theme.card, borderColor: theme.border },
+              ]}
+              onPress={() => setAiResult(null)}
+            >
+              <Text style={[styles.reRecordBtnText, { color: theme.text }]}>↻ 다시 말하기</Text>
+            </TouchableOpacity>
+
+            <View
+              style={[
+                styles.slideCallTrack,
+                { backgroundColor: theme.card, borderColor: theme.border },
+              ]}
+              onLayout={(e) => setCallSliderW(e.nativeEvent.layout.width - 12)}
+            >
+              <Text style={[styles.slideCallLabel, { color: theme.text }]}>
+                밀어서 {aiResult.condition} 호출
+              </Text>
+              <Animated.View
+                {...startCallPanResponder.panHandlers}
+                style={[
+                  styles.slideCallThumb,
+                  { transform: [{ translateX: callSlideAnim }] },
+                ]}
+              >
+                <Text style={styles.slideThumbArrow}>》</Text>
+              </Animated.View>
+            </View>
+          </View>
+        )}
       </SafeAreaView>
     );
   }
 
   if (step === 2) {
     const acceptedList = hospitals.filter((h) => h.status === '수락');
-    const doctorCheckingCount = hospitals.filter((h) => h.status === '의사 확인 중').length;
-    const waitingCount = hospitals.filter((h) => h.status === '발신 중').length;
-    const rejectedCount = hospitals.filter((h) => h.status === '거절').length;
+    const waitingList = hospitals.filter((h) => h.status === '발신 중' || h.status === '대기');
+    const rejectedList = hospitals.filter((h) => h.status === '거절');
+
+    const sortedHospitals = [...acceptedList, ...waitingList, ...rejectedList];
 
     return (
-      <SafeAreaView style={styles.container}>
-        <StatusBar barStyle="light-content" />
+      <SafeAreaView style={[styles.container, { backgroundColor: theme.bg }]}>
+        <StatusBar barStyle={isNightMode ? 'light-content' : 'dark-content'} />
         {renderStepHeader('병원 호출', 2)}
 
-        <Text style={styles.subCaption}>
-          {patientInfo?.emergency_type} · AI 음성 대본 발신 및 응답 분석 중
+        <Text style={[styles.step2Caption, { color: theme.text }]}>
+          {aiResult?.condition || '중독·약물'} · 병원 {hospitals.length}곳 동시 호출
         </Text>
 
-        <View style={styles.timerRow}>
-          <Text style={styles.bigTimer}>{formatTime(callSeconds)}</Text>
-          <Text style={styles.timerSuffix}>경과</Text>
+        <View style={styles.bigTimerRow}>
+          <Text style={[styles.hugeTimerText, { color: theme.text }]}>
+            {formatTime(callSeconds)}
+          </Text>
+          <Text style={[styles.timerUnitLabel, { color: theme.subText }]}>경과</Text>
         </View>
 
-        <View style={styles.countGrid}>
-          <View style={[styles.countBox, { borderColor: '#22C55E' }]}>
-            <Text style={[styles.countLabel, { color: '#22C55E' }]}>✔ 수락</Text>
-            <Text style={styles.countNumber}>{acceptedList.length}</Text>
+        <View style={styles.statBoxRow}>
+          <View style={[styles.statCard, { borderColor: '#22C55E', backgroundColor: theme.card }]}>
+            <Text style={[styles.statCardHeader, { color: '#22C55E' }]}>● 수락</Text>
+            <Text style={[styles.statCardNumber, { color: theme.text }]}>
+              {acceptedList.length}
+            </Text>
           </View>
-          <View style={[styles.countBox, { borderColor: '#3B82F6' }]}>
-            <Text style={[styles.countLabel, { color: '#60A5FA' }]}>🩺 의사확인</Text>
-            <Text style={styles.countNumber}>{doctorCheckingCount}</Text>
+
+          <View style={[styles.statCard, { borderColor: '#EAB308', backgroundColor: theme.card }]}>
+            <Text style={[styles.statCardHeader, { color: '#EAB308' }]}>◆ 대기</Text>
+            <Text style={[styles.statCardNumber, { color: theme.text }]}>
+              {waitingList.length}
+            </Text>
           </View>
-          <View style={[styles.countBox, { borderColor: '#EAB308' }]}>
-            <Text style={[styles.countLabel, { color: '#EAB308' }]}>💬 발신</Text>
-            <Text style={styles.countNumber}>{waitingCount}</Text>
-          </View>
-          <View style={[styles.countBox, { borderColor: '#374151' }]}>
-            <Text style={[styles.countLabel, { color: '#9CA3AF' }]}>✖ 거절</Text>
-            <Text style={styles.countNumber}>{rejectedCount}</Text>
+
+          <View
+            style={[styles.statCard, { borderColor: theme.border, backgroundColor: theme.card }]}
+          >
+            <Text style={[styles.statCardHeader, { color: theme.subText }]}>■ 거절</Text>
+            <Text style={[styles.statCardNumber, { color: theme.text }]}>
+              {rejectedList.length}
+            </Text>
           </View>
         </View>
 
-        <ScrollView style={{ flex: 1, marginVertical: 12 }}>
-          {hospitals.map((h) => {
+        <ScrollView style={{ flex: 1, marginVertical: 14 }} showsVerticalScrollIndicator={false}>
+          {sortedHospitals.map((h) => {
             const isAccepted = h.status === '수락';
-            const isDoctorChecking = h.status === '의사 확인 중';
             const isRejected = h.status === '거절';
             return (
               <View
                 key={h.id}
                 style={[
-                  styles.callRowCard,
-                  isAccepted && { borderColor: '#22C55E' },
-                  isDoctorChecking && { borderColor: '#3B82F6' },
-                  isRejected && { opacity: 0.45 },
+                  styles.hospitalStatusRow,
+                  {
+                    backgroundColor: theme.card,
+                    borderColor: isAccepted ? '#22C55E' : theme.border,
+                    opacity: isRejected ? 0.55 : 1,
+                  },
                 ]}
               >
-                <Text style={styles.callStatusIcon}>
-                  {isAccepted ? '🟢' : isDoctorChecking ? '🔵' : isRejected ? '✖' : '🟡'}
-                </Text>
-                <View style={{ flex: 1 }}>
-                  <Text style={styles.callHospitalName} numberOfLines={1}>
-                    {h.name}
+                <View style={styles.hospitalRowLeft}>
+                  <Text
+                    style={[
+                      styles.statusShapeIcon,
+                      {
+                        color: isAccepted ? '#22C55E' : isRejected ? theme.subText : '#EAB308',
+                      },
+                    ]}
+                  >
+                    {isAccepted ? '●' : isRejected ? '■' : '◆'}
                   </Text>
-                  <Text style={styles.callSubInfo}>
-                    {h.distance}km · 약 {h.etaMin}분
-                    {h.rejectReason ? ` (${h.rejectReason})` : ''}
+                  <Text
+                    style={[styles.hospitalRowName, { color: theme.text }]}
+                    numberOfLines={1}
+                  >
+                    {h.name}
                   </Text>
                 </View>
 
-                <Text
-                  style={[
-                    styles.callStatusText,
-                    isAccepted
-                      ? { color: '#22C55E' }
-                      : isDoctorChecking
-                      ? { color: '#60A5FA' }
-                      : isRejected
-                      ? { color: '#9CA3AF' }
-                      : { color: '#EAB308' },
-                  ]}
-                >
-                  {h.status}
-                </Text>
-
-                {!isRejected && (
-                  <TouchableOpacity
-                    style={styles.directMiniBtn}
-                    onPress={() => handleDirectCall(h)}
+                <View style={styles.hospitalRowRight}>
+                  <Text style={[styles.hospitalRowDist, { color: theme.subText }]}>
+                    {h.distance}km
+                  </Text>
+                  <Text
+                    style={[
+                      styles.hospitalRowBadge,
+                      {
+                        color: isAccepted ? '#22C55E' : isRejected ? theme.subText : '#EAB308',
+                      },
+                    ]}
                   >
-                    <Text style={styles.directMiniBtnText}>직접 전화</Text>
-                  </TouchableOpacity>
-                )}
+                    {isAccepted ? '수락' : isRejected ? '거절' : '대기'}
+                  </Text>
+                </View>
               </View>
             );
           })}
         </ScrollView>
 
         <TouchableOpacity
-          style={[styles.primaryBtn, acceptedList.length > 0 && styles.primaryBtnGreen]}
+          style={[
+            styles.step2GreenBtn,
+            { backgroundColor: acceptedList.length > 0 ? '#22C55E' : theme.card },
+          ]}
           disabled={acceptedList.length === 0}
           onPress={() => setStep(3)}
         >
-          <Text style={[styles.primaryBtnText, acceptedList.length > 0 && { color: '#052E16' }]}>
+          <Text
+            style={[
+              styles.step2GreenBtnText,
+              { color: acceptedList.length > 0 ? '#052E16' : theme.subText },
+            ]}
+          >
             {acceptedList.length > 0
-              ? `수락 병원 ${acceptedList.length}곳 확인 및 선택 >>>`
+              ? `수락 병원 ${acceptedList.length}곳 보기 →`
               : '수락 병원을 기다리는 중...'}
           </Text>
         </TouchableOpacity>
 
         <TouchableOpacity
-          style={styles.cancelOutlineBtn}
-          delayLongPress={800}
+          style={[styles.step2CancelBtn, { borderColor: theme.border }]}
+          delayLongPress={1500}
           onLongPress={() => {
-            Alert.alert('호출 취소', '전체 AI 병원 호출이 취소되었습니다.');
+            Alert.alert('호출 취소', '전체 병원 호출이 취소되었습니다.');
             setStep(1);
           }}
         >
-          <Text style={styles.cancelOutlineText}>전체 호출 취소 (길게 누르기)</Text>
+          <Text style={[styles.step2CancelText, { color: theme.text }]}>
+            전체 호출 취소 (길게 누르기)
+          </Text>
         </TouchableOpacity>
       </SafeAreaView>
     );
@@ -726,19 +742,42 @@ export default function HomeScreen() {
   if (step === 3) {
     const acceptedSorted = hospitals
       .filter((h) => h.status === '수락')
-      .sort((a, b) => a.distance - b.distance);
+      .sort((a, b) => a.etaMin - b.etaMin);
+
+    const isOverdue = waitSeconds >= 45;
 
     return (
-      <SafeAreaView style={styles.container}>
-        <StatusBar barStyle="light-content" />
+      <SafeAreaView style={[styles.container, { backgroundColor: theme.bg }]}>
+        <StatusBar barStyle={isNightMode ? 'light-content' : 'dark-content'} />
         {renderStepHeader('병원 선택', 3)}
 
-        <View style={styles.yellowBanner}>
-          <Text style={styles.yellowBannerText}>● 수용 가능 병원 {acceptedSorted.length}곳</Text>
-          <Text style={styles.yellowBannerTimer}>{formatTime(callSeconds)}</Text>
+        <View
+          style={[
+            styles.waitBanner,
+            { backgroundColor: isOverdue ? '#E11D48' : '#FACC15' },
+          ]}
+        >
+          <Text
+            style={[
+              styles.waitBannerText,
+              { color: isOverdue ? '#FFFFFF' : '#0B0C0E' },
+            ]}
+          >
+            {isOverdue
+              ? `▲ 대기 시간 초과 · 바로 선택하세요`
+              : `● 병원 ${acceptedSorted.length}곳이 대기 중`}
+          </Text>
+          <Text
+            style={[
+              styles.waitBannerTimer,
+              { color: isOverdue ? '#FFFFFF' : '#0B0C0E' },
+            ]}
+          >
+            {formatTime(waitSeconds)}
+          </Text>
         </View>
 
-        <ScrollView style={{ flex: 1 }}>
+        <View style={{ flex: 1, gap: 14 }}>
           {acceptedSorted.map((h, index) => {
             const isFirst = index === 0;
             const isPressing = pressingId === h.id;
@@ -754,173 +793,315 @@ export default function HomeScreen() {
                 onPressIn={() => handleHoldStart(h)}
                 onPressOut={handleHoldEnd}
                 style={[
-                  styles.selectCard,
-                  isFirst && styles.selectCardFirst,
-                  isPressing && styles.selectCardPressing,
+                  isFirst ? styles.firstRankCard : styles.otherRankCard,
+                  {
+                    backgroundColor: theme.card,
+                    borderColor: isFirst ? '#22C55E' : theme.border,
+                  },
                 ]}
               >
-                <View style={styles.rankRow}>
-                  <View style={[styles.rankBadge, isFirst && styles.rankBadgeFirst]}>
-                    <Text style={[styles.rankBadgeText, isFirst && { color: '#052E16' }]}>
-                      {isFirst ? '1순위 · 가장 빠름' : `${index + 1}순위`}
+                {isFirst ? (
+                  <>
+                    <View style={styles.firstBadge}>
+                      <Text style={styles.firstBadgeText}>1순위 · 가장 빠름</Text>
+                    </View>
+                    <Text style={[styles.firstHospitalName, { color: theme.text }]}>
+                      {h.name}
                     </Text>
-                  </View>
-                  <TouchableOpacity
-                    style={styles.cardDirectBtn}
-                    onPress={() => handleDirectCall(h)}
-                  >
-                    <Text style={styles.cardDirectBtnText}>📞 직접 전화</Text>
-                  </TouchableOpacity>
-                </View>
 
-                <Text style={styles.selectHospitalName}>{h.name}</Text>
+                    <View style={styles.firstEtaBlock}>
+                      <Text style={[styles.firstEtaHuge, { color: theme.text }]}>
+                        {h.etaMin}
+                      </Text>
+                      <Text style={[styles.firstEtaUnit, { color: theme.text }]}>분</Text>
+                      <Text style={[styles.firstDistText, { color: theme.subText }]}>
+                        {h.distance}km
+                      </Text>
+                    </View>
 
-                <View style={styles.etaRow}>
-                  <Text style={styles.bigEta}>{h.etaMin}</Text>
-                  <Text style={styles.etaUnit}>분</Text>
-                  <Text style={styles.selectDistance}>{h.distance}km</Text>
-                </View>
+                    <View>
+                      <Text style={[styles.holdGuideLabel, { color: theme.text }]}>
+                        ✋ 길게 눌러 연결
+                      </Text>
+                      <View
+                        style={[
+                          styles.holdGaugeTrack,
+                          { backgroundColor: isNightMode ? '#1F2229' : '#E5E7EB' },
+                        ]}
+                      >
+                        {isPressing && (
+                          <Animated.View
+                            style={[styles.holdGaugeFill, { width: gaugeWidth }]}
+                          />
+                        )}
+                      </View>
+                    </View>
+                  </>
+                ) : (
+                  <>
+                    <View style={styles.secondTopRow}>
+                      <View
+                        style={[
+                          styles.secondBadge,
+                          { backgroundColor: theme.cardElevated, borderColor: theme.border },
+                        ]}
+                      >
+                        <Text style={[styles.secondBadgeText, { color: theme.subText }]}>
+                          {index + 1}순위
+                        </Text>
+                      </View>
+                      <Text style={[styles.secondHospitalName, { color: theme.text }]}>
+                        {h.name}
+                      </Text>
+                    </View>
 
-                <View style={styles.holdProgressContainer}>
-                  {isPressing && (
-                    <Animated.View
-                      style={[styles.holdProgressFill, { width: gaugeWidth }]}
-                    />
-                  )}
-                  <Text
-                    style={[
-                      styles.longPressHintText,
-                      isPressing && { color: '#FFFFFF', fontWeight: 'bold' },
-                    ]}
-                  >
-                    {isPressing
-                      ? '⏳ 연결 중... 끝까지 누르고 계세요'
-                      : `✋ 꾹 눌러 수용 확정 및 직통 연결 (${h.phone})`}
-                  </Text>
-                </View>
+                    <View style={styles.secondBottomRow}>
+                      <View style={{ flexDirection: 'row', alignItems: 'baseline' }}>
+                        <Text style={[styles.secondEtaNum, { color: theme.text }]}>
+                          {h.etaMin}
+                        </Text>
+                        <Text style={[styles.secondEtaUnit, { color: theme.text }]}>분</Text>
+                        <Text style={[styles.secondDistText, { color: theme.subText }]}>
+                          {h.distance}km
+                        </Text>
+                      </View>
+                      <Text style={[styles.holdGuideLabel, { color: theme.text }]}>
+                        ✋ 길게 눌러 연결
+                      </Text>
+                    </View>
+
+                    <View
+                      style={[
+                        styles.holdGaugeTrack,
+                        { backgroundColor: isNightMode ? '#1F2229' : '#E5E7EB', marginTop: 10 },
+                      ]}
+                    >
+                      {isPressing && (
+                        <Animated.View
+                          style={[styles.holdGaugeFill, { width: gaugeWidth }]}
+                        />
+                      )}
+                    </View>
+                  </>
+                )}
               </TouchableOpacity>
             );
           })}
-        </ScrollView>
+        </View>
 
-        <Text style={styles.bottomNotice}>
-          {patientInfo?.emergency_type} · 확정 시 나머지 병원 AI 호출 자동 취소
+        <Text style={[styles.step3FooterText, { color: theme.subText }]}>
+          {aiResult?.condition || '중독·약물'} · 선택하면 나머지 병원 호출은 자동 취소
         </Text>
       </SafeAreaView>
     );
   }
 
   if (step === 3.5 && selectedHospital) {
+    const canceledCount = Math.max(
+      1,
+      hospitals.filter((h) => h.status === '수락' && h.id !== selectedHospital.id).length
+    );
+
     return (
-      <SafeAreaView style={styles.container}>
-        <StatusBar barStyle="light-content" />
+      <SafeAreaView style={[styles.container, { backgroundColor: theme.bg }]}>
+        <StatusBar barStyle={isNightMode ? 'light-content' : 'dark-content'} />
         {renderStepHeader('병원 선택', 3)}
 
         <View style={styles.connectingCenter}>
-          <View style={styles.greenPhoneCircle}>
+          <View style={styles.greenCallCircle}>
             <Text style={{ fontSize: 44 }}>📞</Text>
           </View>
-          <Text style={styles.connectingHospital}>{selectedHospital.name}</Text>
-          <Text style={styles.connectingSub}>
-            {isDirectCallMode
-              ? `구급대원 직접 전화 연결 중 (${selectedHospital.phone})`
-              : `직통 연결 중 (${selectedHospital.phone})`}
+          <Text style={[styles.connectingHospitalTitle, { color: theme.text }]}>
+            {selectedHospital.name}
           </Text>
-          <Text style={styles.connectingCancelNote}>
-            {isDirectCallMode
-              ? '⚡ 해당 병원 AI 발신 즉시 중단됨'
-              : '✖ 나머지 병원 AI 호출 취소됨'}
+          <Text style={styles.connectingSubTitle}>직통 연결 중</Text>
+          <Text style={[styles.connectingCancelInfo, { color: theme.subText }]}>
+            ■ 나머지 {canceledCount}곳 호출 취소됨
           </Text>
         </View>
       </SafeAreaView>
     );
   }
 
+  const progressRatio =
+    totalEtaSec > 0 ? Math.min(1, Math.max(0, (totalEtaSec - arrivalSec) / totalEtaSec)) : 0;
+
   return (
-    <SafeAreaView style={styles.container}>
-      <StatusBar barStyle="light-content" />
+    <SafeAreaView style={[styles.container, { backgroundColor: theme.bg }]}>
+      <StatusBar barStyle={isNightMode ? 'light-content' : 'dark-content'} />
       {renderStepHeader('이송', 4)}
 
-      <View style={styles.confirmedBanner}>
-        <Text style={{ fontSize: 24, marginRight: 10 }}>🏥</Text>
+      <View style={styles.confirmedGreenBanner}>
+        <Text style={{ fontSize: 24, marginRight: 12 }}>🏥</Text>
         <View>
-          <Text style={styles.confirmedHospital}>
+          <Text style={styles.confirmedBannerTitle}>
             {selectedHospital?.name || '경상국립대학교병원'}
           </Text>
-          <Text style={styles.confirmedSub}>
-            {patientInfo?.emergency_type} · {isDirectCallMode ? '직접 통화 연결' : 'AI 수용 확정'}
+          <Text style={styles.confirmedBannerSub}>
+            {aiResult?.condition || '중독·약물'} · 수용 확정
           </Text>
         </View>
       </View>
 
-      <View style={styles.etaSection}>
-        <Text style={styles.etaLabel}>도착까지</Text>
-        <Text style={styles.countdownText}>
+      <View style={styles.etaMainArea}>
+        <Text style={[styles.etaTitleLabel, { color: theme.subText }]}>도착까지</Text>
+        <Text style={[styles.etaHugeClock, { color: theme.text }]}>
           {Math.floor(arrivalSec / 60)}:{String(arrivalSec % 60).padStart(2, '0')}
         </Text>
-        <Text style={styles.remainKm}>{selectedHospital?.distance || '2.4'} km 남음</Text>
+        <Text style={[styles.etaRemainDist, { color: theme.text }]}>
+          {selectedHospital?.distance || '2.7'} km 남음
+        </Text>
 
-        <View style={styles.routeTrack}>
-          <View style={styles.ambulanceDot}>
+        <View style={styles.routeProgressWrapper}>
+          <View
+            style={[
+              styles.routeTrackBar,
+              { backgroundColor: isNightMode ? '#262930' : '#E5E7EB' },
+            ]}
+          >
+            <View
+              style={[styles.routeTrackFilled, { width: `${progressRatio * 100}%` }]}
+            />
+          </View>
+
+          <View
+            style={[
+              styles.ambulanceMarker,
+              {
+                left: `${Math.min(88, progressRatio * 88)}%`,
+                backgroundColor: isNightMode ? '#FFFFFF' : '#111827',
+              },
+            ]}
+          >
             <Text style={{ fontSize: 16 }}>🚑</Text>
           </View>
-          <View style={styles.routeLine} />
-          <View style={styles.hospitalDot}>
+
+          <View style={styles.hospitalEndMarker}>
             <Text style={{ fontSize: 16 }}>🏥</Text>
           </View>
         </View>
-        <View style={styles.routeLabels}>
-          <Text style={styles.routeLabelText}>현장 (진주시)</Text>
-          <Text style={styles.routeLabelText}>{selectedHospital?.name || '병원'}</Text>
+
+        <View style={styles.routeEndLabels}>
+          <Text style={[styles.routeEndText, { color: theme.subText }]}>현장</Text>
+          <Text style={[styles.routeEndText, { color: theme.subText }]}>병원</Text>
         </View>
       </View>
 
-      <View style={styles.callControlPanel}>
-        <View style={styles.callHeaderRow}>
-          <Text style={styles.inCallStatus}>● 병원 직통 통화 중</Text>
-          <Text style={styles.inCallTimer}>{formatTime(callDurationSec)}</Text>
+      <View
+        style={[
+          styles.bottomCallBox,
+          { borderTopColor: isNightMode ? '#22252A' : '#E5E7EB' },
+        ]}
+      >
+        <View style={styles.callStatusTopRow}>
+          <Text style={styles.inCallLiveText}>● 병원 직통 통화 중</Text>
+          <Text style={[styles.inCallDurationText, { color: theme.text }]}>
+            {formatTime(callDurationSec)}
+          </Text>
         </View>
 
-        <View style={styles.audioBtnRow}>
+        <View style={styles.micSpeakerRow}>
           <TouchableOpacity
-            style={[styles.audioToggleBtn, !isMicOn && styles.audioToggleOff]}
+            style={[
+              styles.deviceToggleBtn,
+              { backgroundColor: theme.card, borderColor: theme.border },
+              !isMicOn && { opacity: 0.55 },
+            ]}
             onPress={() => setIsMicOn(!isMicOn)}
           >
-            <Text style={styles.audioToggleText}>
-              {isMicOn ? '🎙️ 마이크 켜짐' : '🔇 마이크 꺼짐'}
+            <Text style={[styles.deviceToggleText, { color: theme.text }]}>
+              {isMicOn ? '🎙️ 마이크 켜짐' : '🔇 내 마이크 꺼짐'}
             </Text>
           </TouchableOpacity>
 
           <TouchableOpacity
-            style={[styles.audioToggleBtn, !isSpeakerOn && styles.audioToggleOff]}
+            style={[
+              styles.deviceToggleBtn,
+              { backgroundColor: theme.card, borderColor: theme.border },
+              !isSpeakerOn && { opacity: 0.55 },
+            ]}
             onPress={() => setIsSpeakerOn(!isSpeakerOn)}
           >
-            <Text style={styles.audioToggleText}>
+            <Text style={[styles.deviceToggleText, { color: theme.text }]}>
               {isSpeakerOn ? '🔊 스피커 켜짐' : '🔈 스피커 꺼짐'}
             </Text>
           </TouchableOpacity>
         </View>
 
         <View
-          style={styles.endCallBtn}
-          onLayout={(e) => setSliderWidth(e.nativeEvent.layout.width - 12)}
+          style={[
+            styles.slideCallTrack,
+            { backgroundColor: theme.card, borderColor: theme.border, marginBottom: 12 },
+          ]}
+          onLayout={(e) => setEndCallSliderW(e.nativeEvent.layout.width - 12)}
         >
-          <Text style={styles.endCallText}>밀어서 통화 종료</Text>
+          <Text style={[styles.slideCallLabel, { color: theme.text }]}>밀어서 통화 종료</Text>
           <Animated.View
-            {...panResponder.panHandlers}
+            {...endCallPanResponder.panHandlers}
             style={[
-              styles.endCallIconBox,
-              { transform: [{ translateX: slideAnim }] },
+              styles.slideEndCallThumb,
+              { transform: [{ translateX: endCallSlideAnim }] },
             ]}
           >
-            <Text style={{ color: '#FFF', fontWeight: 'bold' }}>》</Text>
+            <Text style={styles.slideThumbArrow}>》</Text>
           </Animated.View>
         </View>
 
-        <TouchableOpacity style={styles.finishMissionBtn} onPress={resetAllToHome}>
-          <Text style={styles.finishMissionText}>이송 완료 · 출동 종료</Text>
+        <TouchableOpacity
+          style={[
+            styles.finishMissionOutlineBtn,
+            { backgroundColor: theme.card, borderColor: theme.border },
+          ]}
+          onPress={() => setShowEndModal(true)}
+        >
+          <Text style={[styles.finishMissionOutlineText, { color: theme.text }]}>
+            이송 완료 · 출동 종료
+          </Text>
         </TouchableOpacity>
       </View>
+
+      <Modal visible={showEndModal} transparent animationType="fade">
+        <View style={styles.modalOverlay}>
+          <View style={styles.bottomSheetCard}>
+            <Text style={styles.modalWarningTitle}>▲ 출동을 종료할까요?</Text>
+            <Text style={styles.modalWarningDesc}>
+              통화와 경로 안내가 끝나고, 이번 출동 기록이 닫힙니다.{' '}
+              <Text style={{ fontWeight: 'bold', color: '#FFFFFF' }}>되돌릴 수 없습니다.</Text>
+            </Text>
+
+            <TouchableOpacity
+              activeOpacity={0.9}
+              onPressIn={handleMissionHoldStart}
+              onPressOut={handleMissionHoldEnd}
+              style={styles.modalDangerHoldBtn}
+            >
+              {isEndingMission && (
+                <Animated.View
+                  style={[
+                    styles.modalDangerFill,
+                    {
+                      width: missionHoldAnim.interpolate({
+                        inputRange: [0, 1],
+                        outputRange: ['0%', '100%'],
+                      }),
+                    },
+                  ]}
+                />
+              )}
+              <Text style={styles.modalDangerHoldText}>
+                {isEndingMission ? '종료 중... 끝까지 누르세요' : '1.5초 길게 눌러 종료'}
+              </Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={styles.modalCancelWhiteBtn}
+              onPress={() => setShowEndModal(false)}
+            >
+              <Text style={styles.modalCancelWhiteText}>취소 · 이송 계속</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
     </SafeAreaView>
   );
 }
@@ -928,393 +1109,399 @@ export default function HomeScreen() {
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: '#0B0C0E',
     paddingHorizontal: 20,
     paddingTop: 10,
     paddingBottom: BottomTabInset + 12,
   },
-  topNav: { marginBottom: 12 },
+  topNav: { marginBottom: 14 },
   topNavRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
     marginBottom: 8,
   },
-  topNavTitle: { color: '#FFFFFF', fontSize: 18, fontWeight: 'bold' },
-  topNavStep: { color: '#9CA3AF', fontSize: 14, fontWeight: '600' },
+  topNavTitle: { fontSize: 18, fontWeight: 'bold' },
+  topNavStep: { fontSize: 14, fontWeight: '600' },
   progressBarRow: { flexDirection: 'row', gap: 6 },
-  progressSegment: { flex: 1, height: 4, borderRadius: 2, backgroundColor: '#262930' },
-  progressDone: { backgroundColor: '#22C55E' },
-  progressCurrent: { backgroundColor: '#FFFFFF' },
+  progressSegment: { flex: 1, height: 4, borderRadius: 2 },
 
-  teamBar: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: '#141619',
-    padding: 12,
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: '#22252A',
-    marginBottom: 8,
-  },
-  badge119: {
-    backgroundColor: '#E11D48',
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: 8,
-    marginRight: 10,
-  },
-  badge119Text: { color: '#FFF', fontWeight: '900', fontSize: 15 },
-  teamName: { color: '#FFF', fontSize: 15, fontWeight: 'bold' },
-  gpsStatusText: { color: '#34D399', fontSize: 12, marginTop: 2, fontWeight: '600' },
-  nightBadge: {
-    borderWidth: 1,
-    borderColor: '#374151',
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: 16,
-  },
-  nightBadgeText: { color: '#D1D5DB', fontSize: 12 },
-  centerSection: {
-    flexGrow: 1,
-    justifyContent: 'center',
-    alignItems: 'center',
-    paddingVertical: 10,
-  },
-  guideTitle: { color: '#FFF', fontSize: 21, fontWeight: 'bold', textAlign: 'center', marginBottom: 6 },
-  guideSub: { color: '#9CA3AF', fontSize: 13, textAlign: 'center', marginBottom: 20 },
-  micContainer: {
-    width: 126,
-    height: 126,
-    justifyContent: 'center',
-    alignItems: 'center',
-    marginBottom: 20,
-  },
-  pulseRing: {
-    position: 'absolute',
-    width: 124,
-    height: 124,
-    borderRadius: 62,
-    backgroundColor: 'rgba(225, 29, 72, 0.25)',
-    borderWidth: 2,
-    borderColor: '#E11D48',
-  },
-  micButton: {
-    width: 108,
-    height: 108,
-    borderRadius: 54,
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  micButtonIdle: { backgroundColor: '#2563EB' },
-  micButtonRecording: { backgroundColor: '#E11D48' },
-  micButtonDone: { backgroundColor: '#1F2937', borderWidth: 2, borderColor: '#4B5563' },
-  micIcon: { fontSize: 28, marginBottom: 4 },
-  micLabel: { color: '#FFF', fontSize: 12, fontWeight: 'bold' },
-  resultBox: {
-    width: '100%',
-    minHeight: 110,
-    backgroundColor: '#141619',
-    borderRadius: 14,
-    padding: 14,
-    borderWidth: 1,
-    borderColor: '#262930',
-    justifyContent: 'center',
-  },
-  listeningText: { color: '#F87171', fontSize: 15, fontWeight: 'bold', textAlign: 'center' },
-  placeholderText: { color: '#6B7280', fontSize: 14, textAlign: 'center' },
-  transcriptText: { color: '#F3F4F6', fontSize: 14, fontWeight: '600', lineHeight: 20, marginBottom: 10 },
-  schemaGrid: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 6,
-  },
-  schemaChip: {
-    backgroundColor: '#1C1F24',
-    borderWidth: 1,
-    borderColor: '#2E333B',
-    borderRadius: 8,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    minWidth: '48%',
-    flex: 1,
-  },
-  schemaLabel: { color: '#9CA3AF', fontSize: 11, marginBottom: 2 },
-  schemaValue: { color: '#F9FAFB', fontSize: 13, fontWeight: 'bold' },
-  schemaValueUrgent: { color: '#F87171', fontSize: 13, fontWeight: 'bold' },
-  missingBox: {
-    marginTop: 10,
-    backgroundColor: 'rgba(234, 179, 8, 0.12)',
-    borderWidth: 1,
-    borderColor: '#EAB308',
-    borderRadius: 8,
-    padding: 10,
-  },
-  missingTitle: { color: '#FDE047', fontSize: 12, fontWeight: '600', marginBottom: 8 },
-  supplementBtn: {
-    backgroundColor: '#EAB308',
-    paddingVertical: 8,
-    borderRadius: 6,
-    alignItems: 'center',
-  },
-  supplementBtnText: { color: '#0B0C0E', fontSize: 12, fontWeight: 'bold' },
-  audioFileText: {
-    color: '#6EE7B7',
-    fontSize: 11,
-    marginTop: 10,
-  },
-
-  directPriorityBtn: {
-    backgroundColor: '#1E293B',
-    borderWidth: 1,
-    borderColor: '#38BDF8',
-    paddingVertical: 12,
-    borderRadius: 12,
-    alignItems: 'center',
-    marginTop: 6,
-  },
-  directPriorityBtnText: { color: '#7DD3FC', fontSize: 13, fontWeight: 'bold' },
-  primaryBtn: {
-    backgroundColor: '#1F2229',
-    paddingVertical: 15,
-    borderRadius: 12,
-    alignItems: 'center',
-    marginTop: 8,
-  },
-  primaryBtnActive: { backgroundColor: '#E11D48' },
-  primaryBtnGreen: { backgroundColor: '#22C55E' },
-  primaryBtnText: { color: '#FFFFFF', fontSize: 15, fontWeight: 'bold' },
-
-  subCaption: { color: '#D1D5DB', fontSize: 14, fontWeight: '600', marginBottom: 6 },
-  timerRow: { flexDirection: 'row', alignItems: 'baseline', marginBottom: 12 },
-  bigTimer: { color: '#FFFFFF', fontSize: 48, fontWeight: '300', letterSpacing: 2 },
-  timerSuffix: { color: '#9CA3AF', fontSize: 15, marginLeft: 8 },
-  countGrid: { flexDirection: 'row', gap: 8 },
-  countBox: {
-    flex: 1,
-    backgroundColor: '#141619',
-    borderWidth: 1.5,
-    borderRadius: 12,
-    padding: 10,
-  },
-  countLabel: { fontSize: 12, fontWeight: 'bold', marginBottom: 4 },
-  countNumber: { color: '#FFFFFF', fontSize: 26, fontWeight: 'bold' },
-  callRowCard: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: '#141619',
-    paddingVertical: 12,
-    paddingHorizontal: 12,
-    borderRadius: 10,
-    borderWidth: 1,
-    borderColor: '#22252A',
-    marginBottom: 8,
-  },
-  callStatusIcon: { fontSize: 14, marginRight: 10 },
-  callHospitalName: { color: '#FFFFFF', fontSize: 15, fontWeight: 'bold' },
-  callSubInfo: { color: '#9CA3AF', fontSize: 12, marginTop: 2 },
-  callStatusText: { fontSize: 12, fontWeight: 'bold', marginRight: 8 },
-  directMiniBtn: {
-    backgroundColor: '#262930',
-    borderWidth: 1,
-    borderColor: '#4B5563',
-    paddingHorizontal: 8,
-    paddingVertical: 5,
-    borderRadius: 6,
-  },
-  directMiniBtnText: { color: '#E5E7EB', fontSize: 11, fontWeight: 'bold' },
-  cancelOutlineBtn: {
-    borderWidth: 1,
-    borderColor: '#374151',
-    paddingVertical: 13,
-    borderRadius: 12,
-    alignItems: 'center',
-    marginTop: 8,
-  },
-  cancelOutlineText: { color: '#D1D5DB', fontSize: 14, fontWeight: '600' },
-
-  yellowBanner: {
+  teamHeaderRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    backgroundColor: '#FACC15',
+    marginBottom: 16,
+  },
+  teamLeft: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  badge119: {
+    width: 44,
+    height: 44,
+    borderRadius: 10,
+    backgroundColor: '#E11D48',
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  badge119Text: { color: '#FFFFFF', fontSize: 16, fontWeight: '900' },
+  teamName: { fontSize: 16, fontWeight: 'bold' },
+  memberName: { fontSize: 13, marginTop: 2 },
+  nightToggleBtn: {
+    height: 56,
+    paddingHorizontal: 16,
+    borderRadius: 12,
+    borderWidth: 1,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  nightToggleText: { fontSize: 14, fontWeight: 'bold' },
+
+  voiceIdleWrapper: { flex: 1, justifyContent: 'space-between' },
+  voiceGuideBlock: { alignItems: 'center', marginTop: 12 },
+  voiceTitle: { fontSize: 22, fontWeight: 'bold', marginBottom: 8 },
+  voiceSub: { fontSize: 14, marginBottom: 4 },
+  voiceExample: { fontSize: 13 },
+  bigMicArea: { alignItems: 'center', justifyContent: 'center', marginVertical: 10 },
+  bigMicCircle: {
+    width: 216,
+    height: 216,
+    borderRadius: 108,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  bigMicEmoji: { fontSize: 42, marginBottom: 10 },
+  bigMicLabel: { fontSize: 19, fontWeight: '900' },
+  dotWaveRow: {
+    flexDirection: 'row',
+    justifyContent: 'center',
+    alignItems: 'center',
+    gap: 6,
+    marginVertical: 8,
+  },
+  dotWaveItem: { width: 5, height: 5, borderRadius: 2.5 },
+  bottomSpeechBox: {
+    minHeight: 68,
+    borderRadius: 14,
+    borderWidth: 1,
+    paddingHorizontal: 18,
+    justifyContent: 'center',
+  },
+  bottomSpeechText: { fontSize: 14 },
+
+  resultWrapper: { flex: 1, justifyContent: 'space-between', gap: 14 },
+  aiResultCard: {
+    flex: 1,
+    borderRadius: 16,
+    borderWidth: 2,
+    borderColor: '#EAB308',
+    padding: 20,
+    justifyContent: 'space-between',
+  },
+  urgencyBadgeText: { color: '#FACC15', fontSize: 13, fontWeight: 'bold', marginBottom: 8 },
+  conditionHugeText: { fontSize: 40, fontWeight: '900', marginBottom: 18 },
+  facilityHeading: { fontSize: 13, marginBottom: 10 },
+  facilityChipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  facilityChip: {
+    borderWidth: 1,
+    borderRadius: 8,
     paddingHorizontal: 14,
     paddingVertical: 10,
-    borderRadius: 8,
-    marginBottom: 14,
   },
-  yellowBannerText: { color: '#0B0C0E', fontWeight: 'bold', fontSize: 14 },
-  yellowBannerTimer: { color: '#0B0C0E', fontWeight: 'bold', fontSize: 15 },
-  selectCard: {
-    backgroundColor: '#141619',
-    borderRadius: 16,
-    padding: 18,
+  facilityChipText: { fontSize: 15, fontWeight: 'bold' },
+  transcriptDividerSection: { borderTopWidth: 1, paddingTop: 16 },
+  confirmedTranscript: { fontSize: 16, fontWeight: '600', lineHeight: 24 },
+  reRecordBtn: {
+    height: 64,
+    borderRadius: 14,
+    borderWidth: 1,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  reRecordBtnText: { fontSize: 16, fontWeight: 'bold' },
+
+  slideCallTrack: {
+    height: 76,
+    borderRadius: 14,
+    borderWidth: 1,
+    justifyContent: 'center',
+    paddingHorizontal: 6,
+    position: 'relative',
+  },
+  slideCallLabel: {
+    textAlign: 'center',
+    fontSize: 16,
+    fontWeight: 'bold',
+    marginLeft: 32,
+  },
+  slideCallThumb: {
+    position: 'absolute',
+    left: 6,
+    width: 62,
+    height: 62,
+    borderRadius: 10,
+    backgroundColor: '#E11D48',
+    justifyContent: 'center',
+    alignItems: 'center',
+    zIndex: 2,
+  },
+  slideEndCallThumb: {
+    position: 'absolute',
+    left: 6,
+    width: 58,
+    height: 62,
+    borderRadius: 10,
+    backgroundColor: '#E11D48',
+    justifyContent: 'center',
+    alignItems: 'center',
+    zIndex: 2,
+  },
+  slideThumbArrow: { color: '#FFFFFF', fontSize: 20, fontWeight: 'bold' },
+
+  step2Caption: { fontSize: 14, fontWeight: '600', marginBottom: 4 },
+  bigTimerRow: { flexDirection: 'row', alignItems: 'baseline', marginBottom: 12 },
+  hugeTimerText: { fontSize: 64, fontWeight: '300', letterSpacing: 2 },
+  timerUnitLabel: { fontSize: 16, marginLeft: 8 },
+  statBoxRow: { flexDirection: 'row', gap: 10 },
+  statCard: {
+    flex: 1,
     borderWidth: 1.5,
-    borderColor: '#2A2E35',
-    marginBottom: 14,
+    borderRadius: 14,
+    padding: 14,
   },
-  selectCardFirst: {
-    borderColor: '#22C55E',
-    backgroundColor: '#111915',
-  },
-  selectCardPressing: {
-    borderColor: '#4ADE80',
-    transform: [{ scale: 0.985 }],
-  },
-  rankRow: {
+  statCardHeader: { fontSize: 13, fontWeight: 'bold', marginBottom: 6 },
+  statCardNumber: { fontSize: 36, fontWeight: 'bold' },
+  hospitalStatusRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingHorizontal: 16,
+    paddingVertical: 16,
+    borderRadius: 12,
+    borderWidth: 1.5,
+    marginBottom: 10,
+  },
+  hospitalRowLeft: { flexDirection: 'row', alignItems: 'center', flex: 1, marginRight: 8 },
+  statusShapeIcon: { fontSize: 16, marginRight: 12 },
+  hospitalRowName: { fontSize: 16, fontWeight: 'bold' },
+  hospitalRowRight: { flexDirection: 'row', alignItems: 'center', gap: 14 },
+  hospitalRowDist: { fontSize: 13 },
+  hospitalRowBadge: { fontSize: 14, fontWeight: 'bold' },
+  step2GreenBtn: {
+    height: 76,
+    borderRadius: 14,
+    justifyContent: 'center',
     alignItems: 'center',
     marginBottom: 10,
   },
-  rankBadge: {
-    backgroundColor: '#262930',
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderRadius: 6,
-  },
-  rankBadgeFirst: { backgroundColor: '#22C55E' },
-  rankBadgeText: { color: '#D1D5DB', fontSize: 12, fontWeight: 'bold' },
-  cardDirectBtn: {
-    backgroundColor: '#1F2937',
+  step2GreenBtnText: { fontSize: 18, fontWeight: '900' },
+  step2CancelBtn: {
+    height: 60,
+    borderRadius: 14,
     borderWidth: 1,
-    borderColor: '#4B5563',
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: 6,
-  },
-  cardDirectBtnText: { color: '#F3F4F6', fontSize: 12, fontWeight: 'bold' },
-  selectHospitalName: { color: '#FFFFFF', fontSize: 22, fontWeight: 'bold', marginBottom: 14 },
-  etaRow: { flexDirection: 'row', alignItems: 'baseline', marginBottom: 12 },
-  bigEta: { color: '#FFFFFF', fontSize: 44, fontWeight: 'bold' },
-  etaUnit: { color: '#FFFFFF', fontSize: 18, marginLeft: 4, marginRight: 14 },
-  selectDistance: { color: '#9CA3AF', fontSize: 16 },
-  holdProgressContainer: {
-    height: 40,
-    backgroundColor: '#1E2229',
-    borderRadius: 8,
-    overflow: 'hidden',
     justifyContent: 'center',
     alignItems: 'center',
-    position: 'relative',
   },
-  holdProgressFill: {
-    position: 'absolute',
-    left: 0,
-    top: 0,
-    bottom: 0,
-    backgroundColor: '#16A34A',
+  step2CancelText: { fontSize: 15, fontWeight: 'bold' },
+
+  waitBanner: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingHorizontal: 16,
+    paddingVertical: 12,
+    borderRadius: 10,
+    marginBottom: 14,
   },
-  longPressHintText: { color: '#D1D5DB', fontSize: 13, fontWeight: '600', zIndex: 1 },
-  bottomNotice: { color: '#9CA3AF', fontSize: 12, textAlign: 'center', marginTop: 6 },
+  waitBannerText: { fontSize: 15, fontWeight: '900' },
+  waitBannerTimer: { fontSize: 16, fontWeight: '900' },
+  firstRankCard: {
+    flex: 1.35,
+    borderRadius: 18,
+    borderWidth: 2,
+    padding: 20,
+    justifyContent: 'space-between',
+  },
+  firstBadge: {
+    alignSelf: 'flex-start',
+    backgroundColor: '#22C55E',
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 8,
+  },
+  firstBadgeText: { color: '#052E16', fontSize: 13, fontWeight: '900' },
+  firstHospitalName: { fontSize: 24, fontWeight: '900', marginTop: 6 },
+  firstEtaBlock: { flexDirection: 'row', alignItems: 'baseline' },
+  firstEtaHuge: { fontSize: 68, fontWeight: 'bold', lineHeight: 74 },
+  firstEtaUnit: { fontSize: 22, fontWeight: 'bold', marginLeft: 4, marginRight: 16 },
+  firstDistText: { fontSize: 18 },
+  otherRankCard: {
+    flex: 0.75,
+    borderRadius: 18,
+    borderWidth: 1.5,
+    padding: 18,
+    justifyContent: 'space-between',
+  },
+  secondTopRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  secondBadge: {
+    borderWidth: 1,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 8,
+  },
+  secondBadgeText: { fontSize: 13, fontWeight: 'bold' },
+  secondHospitalName: { fontSize: 20, fontWeight: 'bold' },
+  secondBottomRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'baseline',
+  },
+  secondEtaNum: { fontSize: 38, fontWeight: 'bold' },
+  secondEtaUnit: { fontSize: 16, fontWeight: 'bold', marginLeft: 3, marginRight: 10 },
+  secondDistText: { fontSize: 15 },
+  holdGuideLabel: { fontSize: 14, fontWeight: 'bold', marginBottom: 8 },
+  holdGaugeTrack: {
+    height: 8,
+    borderRadius: 4,
+    overflow: 'hidden',
+  },
+  holdGaugeFill: {
+    height: '100%',
+    backgroundColor: '#22C55E',
+  },
+  step3FooterText: { fontSize: 13, textAlign: 'center', marginTop: 10 },
 
   connectingCenter: { flex: 1, justifyContent: 'center', alignItems: 'center' },
-  greenPhoneCircle: {
-    width: 110,
-    height: 110,
-    borderRadius: 55,
+  greenCallCircle: {
+    width: 112,
+    height: 112,
+    borderRadius: 56,
     backgroundColor: '#22C55E',
     justifyContent: 'center',
     alignItems: 'center',
     marginBottom: 24,
   },
-  connectingHospital: { color: '#FFFFFF', fontSize: 24, fontWeight: 'bold', marginBottom: 8 },
-  connectingSub: { color: '#22C55E', fontSize: 16, fontWeight: 'bold', marginBottom: 16 },
-  connectingCancelNote: { color: '#9CA3AF', fontSize: 13 },
+  connectingHospitalTitle: { fontSize: 26, fontWeight: '900', marginBottom: 8 },
+  connectingSubTitle: { color: '#22C55E', fontSize: 18, fontWeight: 'bold', marginBottom: 16 },
+  connectingCancelInfo: { fontSize: 14 },
 
-  confirmedBanner: {
+  confirmedGreenBanner: {
     flexDirection: 'row',
     alignItems: 'center',
     backgroundColor: '#22C55E',
-    padding: 14,
-    borderRadius: 10,
-    marginBottom: 18,
+    padding: 16,
+    borderRadius: 12,
+    marginBottom: 20,
   },
-  confirmedHospital: { color: '#052E16', fontSize: 17, fontWeight: '900' },
-  confirmedSub: { color: '#052E16', fontSize: 13, fontWeight: '700' },
-  etaSection: { flex: 1 },
-  etaLabel: { color: '#9CA3AF', fontSize: 14, marginBottom: 4 },
-  countdownText: { color: '#FFFFFF', fontSize: 64, fontWeight: '300', lineHeight: 72 },
-  remainKm: { color: '#D1D5DB', fontSize: 18, fontWeight: '600', marginBottom: 24 },
-  routeTrack: { flexDirection: 'row', alignItems: 'center', marginBottom: 8 },
-  ambulanceDot: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
-    backgroundColor: '#FFFFFF',
+  confirmedBannerTitle: { color: '#052E16', fontSize: 18, fontWeight: '900' },
+  confirmedBannerSub: { color: '#052E16', fontSize: 13, fontWeight: '700', marginTop: 2 },
+  etaMainArea: { flex: 1 },
+  etaTitleLabel: { fontSize: 15, marginBottom: 4 },
+  etaHugeClock: { fontSize: 78, fontWeight: '300', lineHeight: 86 },
+  etaRemainDist: { fontSize: 20, fontWeight: 'bold', marginBottom: 28 },
+  routeProgressWrapper: {
+    height: 40,
+    justifyContent: 'center',
+    position: 'relative',
+    marginBottom: 8,
+  },
+  routeTrackBar: {
+    height: 6,
+    borderRadius: 3,
+    overflow: 'hidden',
+    marginHorizontal: 18,
+  },
+  routeTrackFilled: {
+    height: '100%',
+    backgroundColor: '#22C55E',
+  },
+  ambulanceMarker: {
+    position: 'absolute',
+    width: 38,
+    height: 38,
+    borderRadius: 19,
     justifyContent: 'center',
     alignItems: 'center',
+    zIndex: 2,
   },
-  routeLine: { flex: 1, height: 4, backgroundColor: '#262930', marginHorizontal: 6 },
-  hospitalDot: {
-    width: 36,
-    height: 36,
+  hospitalEndMarker: {
+    position: 'absolute',
+    right: 0,
+    width: 38,
+    height: 38,
     borderRadius: 10,
     backgroundColor: '#22C55E',
     justifyContent: 'center',
     alignItems: 'center',
   },
-  routeLabels: { flexDirection: 'row', justifyContent: 'space-between' },
-  routeLabelText: { color: '#9CA3AF', fontSize: 12 },
+  routeEndLabels: { flexDirection: 'row', justifyContent: 'space-between' },
+  routeEndText: { fontSize: 13 },
 
-  callControlPanel: {
-    borderTopWidth: 1,
-    borderTopColor: '#22252A',
-    paddingTop: 14,
-  },
-  callHeaderRow: {
+  bottomCallBox: { borderTopWidth: 1, paddingTop: 14 },
+  callStatusTopRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     marginBottom: 12,
   },
-  inCallStatus: { color: '#22C55E', fontSize: 13, fontWeight: 'bold' },
-  inCallTimer: { color: '#9CA3AF', fontSize: 13 },
-  audioBtnRow: { flexDirection: 'row', gap: 10, marginBottom: 10 },
-  audioToggleBtn: {
+  inCallLiveText: { color: '#22C55E', fontSize: 14, fontWeight: 'bold' },
+  inCallDurationText: { fontSize: 14, fontWeight: '600' },
+  micSpeakerRow: { flexDirection: 'row', gap: 10, marginBottom: 12 },
+  deviceToggleBtn: {
     flex: 1,
-    backgroundColor: '#141619',
+    height: 68,
+    borderRadius: 12,
     borderWidth: 1,
-    borderColor: '#2A2E35',
-    paddingVertical: 14,
-    borderRadius: 10,
+    justifyContent: 'center',
     alignItems: 'center',
   },
-  audioToggleOff: { opacity: 0.5 },
-  audioToggleText: { color: '#FFFFFF', fontSize: 13, fontWeight: '600' },
-  endCallBtn: {
-    height: 52,
-    justifyContent: 'center',
-    backgroundColor: '#141619',
+  deviceToggleText: { fontSize: 14, fontWeight: 'bold' },
+  finishMissionOutlineBtn: {
+    height: 60,
+    borderRadius: 12,
     borderWidth: 1,
-    borderColor: '#374151',
-    borderRadius: 10,
-    paddingHorizontal: 6,
-    marginBottom: 10,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  finishMissionOutlineText: { fontSize: 15, fontWeight: 'bold' },
+
+  modalOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.75)',
+    justifyContent: 'flex-end',
+  },
+  bottomSheetCard: {
+    backgroundColor: '#111215',
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
+    borderTopWidth: 2,
+    borderColor: '#E11D48',
+    padding: 24,
+    paddingBottom: 36,
+  },
+  modalWarningTitle: { color: '#FFFFFF', fontSize: 20, fontWeight: '900', marginBottom: 10 },
+  modalWarningDesc: { color: '#D1D5DB', fontSize: 14, lineHeight: 22, marginBottom: 22 },
+  modalDangerHoldBtn: {
+    height: 64,
+    borderRadius: 14,
+    borderWidth: 2,
+    borderColor: '#E11D48',
+    backgroundColor: '#1A1114',
+    justifyContent: 'center',
+    alignItems: 'center',
+    overflow: 'hidden',
+    marginBottom: 12,
     position: 'relative',
   },
-  endCallIconBox: {
+  modalDangerFill: {
     position: 'absolute',
-    left: 6,
-    width: 44,
-    height: 40,
+    left: 0,
+    top: 0,
+    bottom: 0,
+    backgroundColor: '#E11D48',
+  },
+  modalDangerHoldText: { color: '#FFFFFF', fontSize: 16, fontWeight: 'bold', zIndex: 1 },
+  modalCancelWhiteBtn: {
+    height: 64,
+    borderRadius: 14,
+    backgroundColor: '#FFFFFF',
     justifyContent: 'center',
     alignItems: 'center',
-    backgroundColor: '#E11D48',
-    borderRadius: 8,
-    zIndex: 2,
   },
-  endCallText: {
-    textAlign: 'center',
-    color: '#D1D5DB',
-    fontSize: 14,
-    fontWeight: 'bold',
-  },
-  finishMissionBtn: {
-    borderWidth: 1,
-    borderColor: '#374151',
-    paddingVertical: 14,
-    borderRadius: 10,
-    alignItems: 'center',
-  },
-  finishMissionText: { color: '#FFFFFF', fontSize: 14, fontWeight: 'bold' },
+  modalCancelWhiteText: { color: '#000000', fontSize: 17, fontWeight: '900' },
 });
