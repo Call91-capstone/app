@@ -15,6 +15,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import * as Location from 'expo-location';
 import { useAudioRecorder, AudioModule, RecordingPresets } from 'expo-audio';
 import { BottomTabInset } from '@/constants/theme';
+import * as api from '@/lib/api';
 
 type Step = 1 | 2 | 3 | 3.5 | 4;
 type CallStatus = '발신 중' | '대기' | '수락' | '거절';
@@ -28,66 +29,33 @@ interface ClassificationResult {
 
 interface HospitalCall {
   id: string;
+  callId: number;
   name: string;
-  phone: string;
-  lat: number;
-  lng: number;
   distance: number;
   etaMin: number;
   status: CallStatus;
 }
 
-const JINJU_HOSPITALS = [
-  {
-    id: 'h1',
-    name: '경상국립대학교병원',
-    phone: '055-750-8000',
-    lat: 35.1763,
-    lng: 128.0958,
-  },
-  {
-    id: 'h2',
-    name: '진주고려병원',
-    phone: '055-751-2500',
-    lat: 35.1782,
-    lng: 128.0921,
-  },
-  {
-    id: 'h3',
-    name: '제일병원 응급실',
-    phone: '055-750-7000',
-    lat: 35.1846,
-    lng: 128.0825,
-  },
-  {
-    id: 'h4',
-    name: '한일병원 응급실',
-    phone: '055-750-1119',
-    lat: 35.1815,
-    lng: 128.1189,
-  },
-  {
-    id: 'h5',
-    name: '진주복음병원 응급실',
-    phone: '055-740-5000',
-    lat: 35.1972,
-    lng: 128.0681,
-  },
-];
+const STATUS_LABEL: Record<api.ServerCallStatus, CallStatus> = {
+  QUEUED: '발신 중',
+  DIALING: '발신 중',
+  DOCTOR_CHECKING: '대기',
+  ACCEPTED: '수락',
+  SELECTED: '수락',
+  REJECTED: '거절',
+  NO_ANSWER: '거절',
+  CANCELLED: '거절',
+};
 
-function getDistanceKm(lat1: number, lon1: number, lat2: number, lon2: number): number {
-  const R = 6371;
-  const dLat = ((lat2 - lat1) * Math.PI) / 180;
-  const dLon = ((lon2 - lon1) * Math.PI) / 180;
-  const a =
-    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
-    Math.cos((lat1 * Math.PI) / 180) *
-      Math.cos((lat2 * Math.PI) / 180) *
-      Math.sin(dLon / 2) *
-      Math.sin(dLon / 2);
-  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-  return Math.max(0.5, Math.round(R * c * 1.3 * 10) / 10);
-}
+const SEVERITY = ['', '최중증', '중증', '경증', '경증', '경증'];
+
+const toResult = (v: api.VoiceResult): ClassificationResult => ({
+  urgencyLabel: `KTAS ${v.ktasLevel} · ${SEVERITY[v.ktasLevel] ?? ''}`,
+  condition: v.items.emergencyType ?? v.items.chiefComplaint ?? '기타',
+  // 서버가 필요 시설을 주지 않아, 그 자리에 AI가 되묻는 질문을 보여 준다
+  requiredFacilities: v.questions ?? [],
+  transcript: v.transcript ? `“${v.transcript}”` : '',
+});
 
 export default function HomeScreen() {
   const [step, setStep] = useState<Step>(1);
@@ -100,6 +68,10 @@ export default function HomeScreen() {
 
   const audioRecorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
   const [isRecording, setIsRecording] = useState(false);
+  const [isAnalyzing, setIsAnalyzing] = useState(false);
+  const dispatchIdRef = useRef<number | null>(null);
+  const voiceRef = useRef<api.VoiceResult | null>(null);
+  const callsStartedForRef = useRef<number | null>(null); // 같은 출동에 호출 시작을 두 번 보내지 않게
   const [aiResult, setAiResult] = useState<ClassificationResult | null>(null);
 
   const [callSeconds, setCallSeconds] = useState(0);
@@ -235,6 +207,8 @@ export default function HomeScreen() {
         setIsEndingMission(false);
         missionHoldAnim.setValue(0);
         setShowEndModal(false);
+        const id = dispatchIdRef.current;
+        if (id != null) api.closeDispatch(id).catch((e) => console.warn('출동 종료 기록 실패:', e));
         resetAllToHome();
       }
     });
@@ -276,55 +250,61 @@ export default function HomeScreen() {
     }
   }, [isRecording]);
 
+  // 2단계(호출 중)와 3단계(수락 병원 보기)에서는 늦게 수락하는 병원도 보이도록 계속 조회
+  const isCalling = step === 2 || step === 3;
   useEffect(() => {
-    if (step !== 2) return;
+    if (!isCalling) return;
 
-    setCallSeconds(0);
-    const calculatedList: HospitalCall[] = JINJU_HOSPITALS.map((h) => {
-      const dist = getDistanceKm(coords.lat, coords.lng, h.lat, h.lng);
-      const eta = Math.max(2, Math.round((dist / 45) * 60));
-      return {
-        ...h,
-        distance: dist,
-        etaMin: eta,
-        status: '발신 중',
-      };
-    });
+    const dispatchId = dispatchIdRef.current;
+    if (dispatchId == null || !voiceRef.current) return;
 
-    setHospitals(calculatedList);
+    const firstTime = callsStartedForRef.current !== dispatchId;
+    if (firstTime) {
+      setCallSeconds(0);
+      setHospitals([]);
+    }
+    let stopped = false;
+    const timer = setInterval(() => setCallSeconds((prev) => prev + 1), 1000);
 
-    const timer = setInterval(() => {
-      setCallSeconds((prev) => prev + 1);
-    }, 1000);
-
-    const t1 = setTimeout(() => {
-      setHospitals((prev) => prev.map((h) => (h.id === 'h3' ? { ...h, status: '거절' } : h)));
-    }, 1500);
-
-    const t2 = setTimeout(() => {
-      setHospitals((prev) => prev.map((h) => (h.id === 'h4' ? { ...h, status: '거절' } : h)));
-    }, 2200);
-
-    const t3 = setTimeout(() => {
-      setHospitals((prev) => prev.map((h) => (h.id === 'h1' ? { ...h, status: '수락' } : h)));
-    }, 3000);
-
-    const t4 = setTimeout(() => {
-      setHospitals((prev) =>
-        prev.map((h) =>
-          h.id === 'h2' ? { ...h, status: '수락' } : h.id === 'h5' ? { ...h, status: '거절' } : h
-        )
+    const refresh = async () => {
+      const calls = await api.getCalls(dispatchId);
+      if (stopped) return;
+      setHospitals(
+        calls.map((c) => ({
+          id: String(c.id),
+          callId: c.id,
+          name: c.hospitalName,
+          distance: Math.round((c.distanceKm ?? 0) * 10) / 10,
+          etaMin: c.etaMin ?? 0,
+          status: STATUS_LABEL[c.status],
+        }))
       );
-    }, 4500);
+    };
+
+    let poll: ReturnType<typeof setInterval> | undefined;
+    (async () => {
+      try {
+        if (firstTime) {
+          await api.confirmPatient(dispatchId, voiceRef.current!.items);
+          await api.startCalls(dispatchId);
+          callsStartedForRef.current = dispatchId;
+        }
+        if (stopped) return;
+        await refresh().catch((e) => console.warn('호출 상태 조회 실패:', e));
+        if (stopped) return;
+        poll = setInterval(() => refresh().catch((e) => console.warn('호출 상태 조회 실패:', e)), 2000);
+      } catch (e) {
+        console.error('병원 호출 시작 실패:', e);
+        Alert.alert('호출 실패', String(e));
+      }
+    })();
 
     return () => {
+      stopped = true;
       clearInterval(timer);
-      clearTimeout(t1);
-      clearTimeout(t2);
-      clearTimeout(t3);
-      clearTimeout(t4);
+      if (poll) clearInterval(poll);
     };
-  }, [step, coords]);
+  }, [isCalling]);
 
   useEffect(() => {
     if (step !== 3) return;
@@ -337,15 +317,33 @@ export default function HomeScreen() {
 
   useEffect(() => {
     if (step !== 3.5) return;
-    const t = setTimeout(() => {
+    let t: ReturnType<typeof setTimeout> | undefined;
+    let cancelled = false;
+    (async () => {
+      try {
+        if (dispatchIdRef.current != null && selectedHospital) {
+          await api.selectHospital(dispatchIdRef.current, selectedHospital.callId);
+        }
+      } catch (e) {
+        console.error('병원 선택 실패:', e);
+        Alert.alert('병원 선택 실패', String(e));
+        if (!cancelled) setStep(3);
+        return;
+      }
+      if (cancelled) return;
+      t = setTimeout(() => {
       if (selectedHospital) {
         const sec = selectedHospital.etaMin * 60;
         setTotalEtaSec(sec);
         setArrivalSec(sec);
       }
       setStep(4);
-    }, 2000);
-    return () => clearTimeout(t);
+      }, 2000);
+    })();
+    return () => {
+      cancelled = true;
+      if (t) clearTimeout(t);
+    };
   }, [step]);
 
   useEffect(() => {
@@ -401,14 +399,22 @@ export default function HomeScreen() {
       } else {
         setIsRecording(false);
         await audioRecorder.stop();
-        console.log('실제 녹음 완료(.m4a):', audioRecorder.uri);
-
-        setAiResult({
-          urgencyLabel: '긴급 · AI 분류',
-          condition: '중독 · 약물',
-          requiredFacilities: ['해독 처치', '중환자실(ICU)'],
-          transcript: '“30대 남성, 약물 과다복용 의심. 의식 저하, 호흡 얕음.”',
-        });
+        const uri = audioRecorder.uri;
+        if (!uri) throw new Error('녹음 파일이 없습니다');
+        setIsAnalyzing(true);
+        try {
+          if (dispatchIdRef.current == null) {
+            dispatchIdRef.current = await api.createDispatch(coords.lat, coords.lng);
+          }
+          const v = await api.uploadVoice(dispatchIdRef.current, uri);
+          voiceRef.current = v;
+          setAiResult(toResult(v));
+        } catch (e) {
+          console.error('음성 분석 실패:', e);
+          Alert.alert('음성 분석 실패', '서버 연결이나 녹음을 확인하고 다시 말해 주세요.\n' + String(e));
+        } finally {
+          setIsAnalyzing(false);
+        }
       }
     } catch (e) {
       console.error('마이크 오류:', e);
@@ -417,6 +423,8 @@ export default function HomeScreen() {
   };
 
   const resetAllToHome = () => {
+    dispatchIdRef.current = null;
+    voiceRef.current = null;
     setIsRecording(false);
     setAiResult(null);
     setSelectedHospital(null);
@@ -480,6 +488,7 @@ export default function HomeScreen() {
                     { backgroundColor: isRecording ? '#E11D48' : '#56B4F9' },
                   ]}
                   onPress={handleMicToggle}
+                  disabled={isAnalyzing}
                 >
                   <Text style={styles.bigMicEmoji}>{isRecording ? '⏹' : '🎙️'}</Text>
                   <Text
@@ -523,6 +532,8 @@ export default function HomeScreen() {
               <Text style={[styles.bottomSpeechText, { color: theme.subText }]}>
                 {isRecording
                   ? '🔴 음성 인식 중... 말씀 후 버튼을 다시 누르세요'
+                  : isAnalyzing
+                  ? '⏳ AI가 분석하고 있습니다...'
                   : '말씀하시면 여기에 글자로 나옵니다'}
               </Text>
             </View>
@@ -726,9 +737,14 @@ export default function HomeScreen() {
         <TouchableOpacity
           style={[styles.step2CancelBtn, { borderColor: theme.border }]}
           delayLongPress={1500}
-          onLongPress={() => {
-            Alert.alert('호출 취소', '전체 병원 호출이 취소되었습니다.');
-            setStep(1);
+          onLongPress={async () => {
+            try {
+              if (dispatchIdRef.current != null) await api.cancelAllCalls(dispatchIdRef.current);
+              Alert.alert('호출 취소', '전체 병원 호출이 취소되었습니다.');
+              resetAllToHome();
+            } catch (e) {
+              Alert.alert('호출 취소 실패', String(e));
+            }
           }}
         >
           <Text style={[styles.step2CancelText, { color: theme.text }]}>
