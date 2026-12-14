@@ -1,4 +1,5 @@
 import { Platform } from 'react-native';
+import { File } from 'expo-file-system';
 
 // 폰에서 테스트할 때는 서버를 돌리는 컴퓨터의 IP로 (예: http://192.168.0.10:8080). localhost는 폰 자신을 가리킨다.
 const BASE = process.env.EXPO_PUBLIC_API_URL ?? 'http://localhost:8080';
@@ -60,8 +61,8 @@ export async function uploadVoice(dispatchId: number, uri: string): Promise<Voic
   if (Platform.OS === 'web') {
     form.append('audio', await (await fetch(uri)).blob(), 'voice.webm');
   } else {
-    // RN FormData는 파일을 {uri, name, type}으로 받는다
-    form.append('audio', { uri, name: 'voice.m4a', type: 'audio/mp4' } as any);
+    // Expo 기본 fetch는 RN식 {uri, name, type}을 못 보낸다 (Unsupported FormDataPart). Blob 역할을 하는 File로 넘긴다
+    form.append('audio', new File(uri));
   }
   return api<VoiceResult>(`/api/dispatches/${dispatchId}/voice`, { method: 'POST', body: form });
 }
