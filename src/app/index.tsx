@@ -13,7 +13,7 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import * as Location from 'expo-location';
-import { useAudioRecorder, AudioModule, RecordingPresets } from 'expo-audio';
+import { useAudioRecorder, AudioModule, RecordingPresets, setAudioModeAsync } from 'expo-audio';
 import { BottomTabInset } from '@/constants/theme';
 import * as api from '@/lib/api';
 
@@ -394,6 +394,8 @@ export default function HomeScreen() {
           Alert.alert('권한 필요', '설정에서 마이크 권한을 허용해 주세요.');
           return;
         }
+        // iOS는 녹음 모드를 켜야 녹음할 수 있다 (무음 모드에서도 녹음)
+        await setAudioModeAsync({ allowsRecording: true, playsInSilentMode: true });
         await audioRecorder.prepareToRecordAsync();
         audioRecorder.record();
         setIsRecording(true);
