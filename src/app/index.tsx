@@ -13,7 +13,13 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import * as Location from 'expo-location';
-import { useAudioRecorder, AudioModule, RecordingPresets, setAudioModeAsync } from 'expo-audio';
+import {
+  useAudioRecorder,
+  useAudioRecorderState,
+  AudioModule,
+  RecordingPresets,
+  setAudioModeAsync,
+} from 'expo-audio';
 import { BottomTabInset } from '@/constants/theme';
 import * as api from '@/lib/api';
 
@@ -67,7 +73,10 @@ export default function HomeScreen() {
     lng: 128.1076,
   });
 
-  const audioRecorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
+  const audioRecorder = useAudioRecorder({ ...RecordingPresets.HIGH_QUALITY, isMeteringEnabled: true });
+  // 녹음 중 목소리 크기(0~1)를 0.1초마다 받아 막대에 보여 준다: 말해도 막대가 안 움직이면 마이크가 소리를 못 듣는 것
+  const recorderState = useAudioRecorderState(audioRecorder, 100);
+  const [levels, setLevels] = useState<number[]>(() => Array(20).fill(0));
   const [isRecording, setIsRecording] = useState(false);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const dispatchIdRef = useRef<number | null>(null);
@@ -236,6 +245,16 @@ export default function HomeScreen() {
       } catch (e) {}
     })();
   }, []);
+
+  useEffect(() => {
+    if (!isRecording) {
+      setLevels(Array(20).fill(0));
+      return;
+    }
+    // metering은 dBFS(-160 조용 ~ 0 최대): -60dB 아래는 0, 0dB는 1
+    const level = Math.min(1, Math.max(0, ((recorderState.metering ?? -160) + 60) / 60));
+    setLevels((prev) => [...prev.slice(1), level]);
+  }, [isRecording, recorderState.metering, recorderState.durationMillis]);
 
   useEffect(() => {
     if (isRecording) {
@@ -513,6 +532,7 @@ export default function HomeScreen() {
                   style={[
                     styles.dotWaveItem,
                     {
+                      height: 5 + levels[idx] * 40,
                       backgroundColor: isRecording
                         ? idx % 2 === 0
                           ? '#E11D48'
@@ -1192,6 +1212,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     alignItems: 'center',
     gap: 6,
+    height: 46, // 막대가 커져도 아래 화면이 밀리지 않게
     marginVertical: 8,
   },
   dotWaveItem: { width: 5, height: 5, borderRadius: 2.5 },
