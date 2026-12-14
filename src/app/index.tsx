@@ -12,6 +12,7 @@ import {
   Modal,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import * as Haptics from 'expo-haptics';
 import * as Location from 'expo-location';
 import {
   useAudioRecorder,
@@ -199,6 +200,40 @@ export default function HomeScreen() {
     holdAnim.stopAnimation();
     holdAnim.setValue(0);
     setPressingId(null);
+  };
+
+  // 전체 호출 취소: 1.5초 꾹 누르면 버튼 배경이 왼쪽→오른쪽 빨간색으로 채워지고, 다 차면 취소
+  const [isCancelling, setIsCancelling] = useState(false);
+  const cancelHoldAnim = useRef(new Animated.Value(0)).current;
+
+  const handleCancelHoldStart = () => {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+    setIsCancelling(true);
+    cancelHoldAnim.setValue(0);
+    Animated.timing(cancelHoldAnim, {
+      toValue: 1,
+      duration: 1500,
+      useNativeDriver: false,
+    }).start(async ({ finished }) => {
+      if (!finished) return;
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
+      try {
+        if (dispatchIdRef.current != null) await api.cancelAllCalls(dispatchIdRef.current);
+        Alert.alert('호출 취소', '전체 병원 호출이 취소되었습니다.');
+        resetAllToHome();
+      } catch (e) {
+        Alert.alert('호출 취소 실패', String(e));
+      } finally {
+        setIsCancelling(false);
+        cancelHoldAnim.setValue(0);
+      }
+    });
+  };
+
+  const handleCancelHoldEnd = () => {
+    cancelHoldAnim.stopAnimation();
+    cancelHoldAnim.setValue(0);
+    setIsCancelling(false);
   };
 
   const [isEndingMission, setIsEndingMission] = useState(false);
@@ -758,20 +793,21 @@ export default function HomeScreen() {
         </TouchableOpacity>
 
         <TouchableOpacity
-          style={[styles.step2CancelBtn, { borderColor: theme.border }]}
-          delayLongPress={1500}
-          onLongPress={async () => {
-            try {
-              if (dispatchIdRef.current != null) await api.cancelAllCalls(dispatchIdRef.current);
-              Alert.alert('호출 취소', '전체 병원 호출이 취소되었습니다.');
-              resetAllToHome();
-            } catch (e) {
-              Alert.alert('호출 취소 실패', String(e));
-            }
-          }}
+          activeOpacity={0.9}
+          style={[styles.step2CancelBtn, { borderColor: isCancelling ? '#E11D48' : theme.border }]}
+          onPressIn={handleCancelHoldStart}
+          onPressOut={handleCancelHoldEnd}
         >
-          <Text style={[styles.step2CancelText, { color: theme.text }]}>
-            전체 호출 취소 (길게 누르기)
+          {isCancelling && (
+            <Animated.View
+              style={[
+                styles.modalDangerFill,
+                { width: cancelHoldAnim.interpolate({ inputRange: [0, 1], outputRange: ['0%', '100%'] }) },
+              ]}
+            />
+          )}
+          <Text style={[styles.step2CancelText, { color: isCancelling ? '#FFFFFF' : theme.text }]}>
+            {isCancelling ? '취소 중... 끝까지 누르세요' : '전체 호출 취소 (1.5초 길게 누르기)'}
           </Text>
         </TouchableOpacity>
       </SafeAreaView>
@@ -1337,8 +1373,9 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     justifyContent: 'center',
     alignItems: 'center',
+    overflow: 'hidden',
   },
-  step2CancelText: { fontSize: 15, fontWeight: 'bold' },
+  step2CancelText: { fontSize: 15, fontWeight: 'bold', zIndex: 1 },
 
   waitBanner: {
     flexDirection: 'row',
