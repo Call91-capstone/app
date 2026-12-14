@@ -18,7 +18,7 @@ import { BottomTabInset } from '@/constants/theme';
 import * as api from '@/lib/api';
 
 type Step = 1 | 2 | 3 | 3.5 | 4;
-type CallStatus = '발신 중' | '대기' | '수락' | '거절';
+type CallStatus = '대기' | '발신 중' | '의사 확인 중' | '수락 확인 중' | '수락' | '거절';
 
 interface ClassificationResult {
   condition: string;
@@ -37,9 +37,10 @@ interface HospitalCall {
 }
 
 const STATUS_LABEL: Record<api.ServerCallStatus, CallStatus> = {
-  QUEUED: '발신 중',
+  QUEUED: '대기',
   DIALING: '발신 중',
-  DOCTOR_CHECKING: '대기',
+  DOCTOR_CHECKING: '의사 확인 중',
+  CONFIRMING: '수락 확인 중', // 간호사가 수락 같은 말을 해서 AI가 "네/아니요"로 다시 묻는 중
   ACCEPTED: '수락',
   SELECTED: '수락',
   REJECTED: '거절',
@@ -276,7 +277,7 @@ export default function HomeScreen() {
           name: c.hospitalName,
           distance: Math.round((c.distanceKm ?? 0) * 10) / 10,
           etaMin: c.etaMin ?? 0,
-          status: STATUS_LABEL[c.status],
+          status: STATUS_LABEL[c.status] ?? '대기', // 서버에 새 상태가 생겨도 빈칸 대신 '대기'
         }))
       );
     };
@@ -613,7 +614,7 @@ export default function HomeScreen() {
 
   if (step === 2) {
     const acceptedList = hospitals.filter((h) => h.status === '수락');
-    const waitingList = hospitals.filter((h) => h.status === '발신 중' || h.status === '대기');
+    const waitingList = hospitals.filter((h) => h.status !== '수락' && h.status !== '거절');
     const rejectedList = hospitals.filter((h) => h.status === '거절');
 
     const sortedHospitals = [...acceptedList, ...waitingList, ...rejectedList];
@@ -706,7 +707,7 @@ export default function HomeScreen() {
                       },
                     ]}
                   >
-                    {isAccepted ? '수락' : isRejected ? '거절' : '대기'}
+                    {h.status}
                   </Text>
                 </View>
               </View>

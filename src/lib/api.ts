@@ -6,8 +6,8 @@ const BASE = process.env.EXPO_PUBLIC_API_URL ?? 'http://localhost:8080';
 const PARAMEDIC_ID = process.env.EXPO_PUBLIC_PARAMEDIC_ID ?? '1';
 
 export type ServerCallStatus =
-  | 'QUEUED' | 'DIALING' | 'ACCEPTED' | 'REJECTED'
-  | 'DOCTOR_CHECKING' | 'NO_ANSWER' | 'CANCELLED' | 'SELECTED';
+  | 'QUEUED' | 'DIALING' | 'ACCEPTED' | 'REJECTED' | 'DOCTOR_CHECKING'
+  | 'CONFIRMING' | 'NO_ANSWER' | 'CANCELLED' | 'SELECTED';
 
 export interface ServerCall {
   id: number;
