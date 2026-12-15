@@ -621,15 +621,18 @@ export default function HomeScreen() {
                 </View>
               </View>
 
+              {/* 인식된 말이 길면 카드 안에서만 스크롤 (아래 다시 말하기·밀어서 호출이 밀려나지 않게) */}
               <View
                 style={[
                   styles.transcriptDividerSection,
                   { borderTopColor: isNightMode ? '#22252A' : '#E5E7EB' },
                 ]}
               >
-                <Text style={[styles.confirmedTranscript, { color: theme.text }]}>
-                  {aiResult.transcript}
-                </Text>
+                <ScrollView contentContainerStyle={styles.transcriptScrollContent}>
+                  <Text style={[styles.confirmedTranscript, { color: theme.text }]}>
+                    {aiResult.transcript}
+                  </Text>
+                </ScrollView>
               </View>
             </View>
 
@@ -1281,7 +1284,8 @@ const styles = StyleSheet.create({
     paddingVertical: 10,
   },
   facilityChipText: { fontSize: 15, fontWeight: 'bold' },
-  transcriptDividerSection: { borderTopWidth: 1, paddingTop: 16 },
+  transcriptDividerSection: { flex: 1, borderTopWidth: 1, paddingTop: 16, marginTop: 16 },
+  transcriptScrollContent: { flexGrow: 1, justifyContent: 'flex-end' },
   confirmedTranscript: { fontSize: 16, fontWeight: '600', lineHeight: 24 },
   reRecordBtn: {
     height: 64,
