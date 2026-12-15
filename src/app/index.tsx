@@ -23,6 +23,7 @@ import {
 } from 'expo-audio';
 import { BottomTabInset } from '@/constants/theme';
 import * as api from '@/lib/api';
+import { news2, RISK_COLOR, RISK_LABEL, SCORE_COLOR, type News2Result } from '@/lib/news2';
 
 type Step = 1 | 2 | 3 | 3.5 | 4;
 type CallStatus = '대기' | '발신 중' | '의사 확인 중' | '수락 확인 중' | '수락' | '거절';
@@ -31,6 +32,7 @@ interface ClassificationResult {
   condition: string;
   requiredFacilities: string[];
   transcript: string;
+  risk: News2Result;
 }
 
 interface HospitalCall {
@@ -68,6 +70,7 @@ const toResult = (v: api.VoiceResult): ClassificationResult => ({
   // 서버가 필요 시설을 주지 않아, 그 자리에 AI가 되묻는 질문을 보여 준다
   requiredFacilities: v.questions ?? [],
   transcript: v.transcript ? `“${v.transcript}”` : '',
+  risk: news2(v.items),
 });
 
 export default function HomeScreen() {
@@ -653,6 +656,60 @@ export default function HomeScreen() {
                 <Text style={[styles.conditionHugeText, { color: theme.text }]}>
                   {aiResult.condition}
                 </Text>
+
+                {/* 12/15 피드백 2순위: 위험도 색은 AI 판단이 아니라 NEWS2 점수표 (영국 왕립내과학회) */}
+                <Text style={[styles.facilityHeading, { color: theme.subText }]}>
+                  위험도 · NEWS2 점수표{' '}
+                  {aiResult.risk.complete
+                    ? `${aiResult.risk.sum}점`
+                    : `최소 ${aiResult.risk.sum}점 (${aiResult.risk.measured}/7 항목)`}
+                  {(aiResult.risk.complete || aiResult.risk.risk !== 'low') && (
+                    <Text style={{ color: RISK_COLOR[aiResult.risk.risk], fontWeight: 'bold' }}>
+                      {' · '}
+                      {RISK_LABEL[aiResult.risk.risk]}
+                      {aiResult.risk.complete ? '' : ' 이상'}
+                    </Text>
+                  )}
+                </Text>
+                <View style={[styles.facilityChipRow, { marginBottom: 16 }]}>
+                  {aiResult.risk.params.map((p) => (
+                    <TouchableOpacity
+                      key={p.key}
+                      // 산소 투여는 말로 잘 안 하므로 대원이 눌러서 정한다 (없음 ↔ 투여). 다른 칸은 표시만
+                      disabled={p.key !== 'oxygen'}
+                      onPress={() => {
+                        const items = voiceRef.current?.items;
+                        if (!items) return;
+                        items.oxygen = items.oxygen !== true; // 모름 → 투여 → 없음 → 투여 …
+                        setAiResult({ ...aiResult, risk: news2(items) });
+                        Haptics.selectionAsync();
+                      }}
+                      accessibilityRole={p.key === 'oxygen' ? 'button' : undefined}
+                      accessibilityHint={p.key === 'oxygen' ? '눌러서 산소 투여 여부를 바꿉니다' : undefined}
+                      accessibilityLabel={`${p.label} ${p.value ?? '측정 안 함'}${p.score != null ? `, ${p.score}점` : ''}`}
+                      style={[
+                        styles.vitalChip,
+                        {
+                          backgroundColor: theme.cardElevated,
+                          borderColor: p.score == null ? theme.border : SCORE_COLOR[p.score],
+                        },
+                      ]}
+                    >
+                      <Text style={[styles.vitalChipLabel, { color: theme.subText }]}>
+                        {p.label}
+                        {p.score != null ? ` ${p.score}점` : ''}
+                      </Text>
+                      <Text
+                        style={[
+                          styles.vitalChipValue,
+                          { color: p.score == null ? theme.subText : SCORE_COLOR[p.score] },
+                        ]}
+                      >
+                        {p.value ?? (p.key === 'oxygen' ? '눌러 입력' : '—')}
+                      </Text>
+                    </TouchableOpacity>
+                  ))}
+                </View>
 
                 <Text style={[styles.facilityHeading, { color: theme.subText }]}>필요 시설</Text>
                 <View style={styles.facilityChipRow}>
@@ -1331,6 +1388,9 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   ktasChipNum: { fontSize: 18, fontWeight: '900' },
+  vitalChip: { borderWidth: 2, borderRadius: 8, paddingHorizontal: 8, paddingVertical: 4, minWidth: 64 },
+  vitalChipLabel: { fontSize: 11 },
+  vitalChipValue: { fontSize: 15, fontWeight: 'bold' },
   ktasChipName: { fontSize: 11, fontWeight: '600' },
   conditionHugeText: { fontSize: 40, fontWeight: '900', marginBottom: 18 },
   facilityHeading: { fontSize: 13, marginBottom: 10 },

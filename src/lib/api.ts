@@ -82,6 +82,9 @@ export function confirmPatient(dispatchId: number, items: Record<string, any>, k
         pulse: items.pulse ?? null,
         spo2: items.spo2 ?? null,
         gcs: items.gcs ?? null,
+        respiratoryRate: items.respiratoryRate ?? null, // NEWS2 위험도 색용 (12/15)
+        temperature: items.temperature ?? null,
+        oxygen: items.oxygen ?? null,
       },
       cprInProgress: items.cprInProgress ?? null,
       medications: list(items.medications),
