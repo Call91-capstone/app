@@ -620,11 +620,12 @@ export default function HomeScreen() {
         ) : (
           <View style={styles.resultWrapper}>
             <View style={[styles.aiResultCard, { backgroundColor: theme.card }]}>
-              <View>
-                <Text style={[styles.facilityHeading, { color: theme.subText }]}>
-                  KTAS · 구급대원이 선택
-                </Text>
-                <View style={[styles.facilityChipRow, { marginBottom: 16 }]} accessibilityRole="radiogroup">
+              {/* 12/15 화면 정리: 내용이 많아도 카드 안에서만 스크롤 (아래 버튼과 겹치지 않게) */}
+              <ScrollView contentContainerStyle={{ paddingBottom: 4 }} showsVerticalScrollIndicator={false}>
+                <Text style={[styles.conditionHugeText, { color: theme.text }]}>{aiResult.condition}</Text>
+
+                <Text style={[styles.facilityHeading, { color: theme.subText }]}>KTAS 선택 (필수)</Text>
+                <View style={[styles.facilityChipRow, { marginBottom: 18 }]} accessibilityRole="radiogroup">
                   {KTAS_LEVELS.map(({ level, name }) => {
                     const selected = ktas === level;
                     return (
@@ -655,93 +656,99 @@ export default function HomeScreen() {
                     );
                   })}
                 </View>
-                <Text style={[styles.conditionHugeText, { color: theme.text }]}>
-                  {aiResult.condition}
-                </Text>
 
-                {/* 12/15 피드백 2순위: 위험도 색은 AI 판단이 아니라 NEWS2 점수표 (영국 왕립내과학회) */}
-                <Text style={[styles.facilityHeading, { color: theme.subText }]}>
-                  위험도 · NEWS2 점수표{' '}
-                  {aiResult.risk.complete
-                    ? `${aiResult.risk.sum}점`
-                    : `최소 ${aiResult.risk.sum}점 (${aiResult.risk.measured}/7 항목)`}
-                  {(aiResult.risk.complete || aiResult.risk.risk !== 'low') && (
-                    <Text style={{ color: RISK_COLOR[aiResult.risk.risk], fontWeight: 'bold' }}>
-                      {' · '}
+                {/* 위험도: NEWS2 점수표 (AI 판단 아님). 측정한 항목만 칸으로, 빠진 항목은 한 줄로 */}
+                <View style={styles.riskRow}>
+                  <View style={[styles.riskDot, { backgroundColor: RISK_COLOR[aiResult.risk.risk] }]} />
+                  <Text style={[styles.riskText, { color: theme.text }]}>
+                    위험도{' '}
+                    <Text style={{ color: RISK_COLOR[aiResult.risk.risk] }}>
                       {RISK_LABEL[aiResult.risk.risk]}
                       {aiResult.risk.complete ? '' : ' 이상'}
                     </Text>
-                  )}
-                </Text>
-                <View style={[styles.facilityChipRow, { marginBottom: 16 }]}>
-                  {aiResult.risk.params.map((p) => (
-                    <TouchableOpacity
-                      key={p.key}
-                      // 산소 투여는 말로 잘 안 하므로 대원이 눌러서 정한다 (없음 ↔ 투여). 다른 칸은 표시만
-                      disabled={p.key !== 'oxygen'}
-                      onPress={() => {
-                        const items = voiceRef.current?.items;
-                        if (!items) return;
-                        items.oxygen = items.oxygen !== true; // 모름 → 투여 → 없음 → 투여 …
-                        setAiResult({ ...aiResult, risk: news2(items) });
-                        Haptics.selectionAsync();
-                      }}
-                      accessibilityRole={p.key === 'oxygen' ? 'button' : undefined}
-                      accessibilityHint={p.key === 'oxygen' ? '눌러서 산소 투여 여부를 바꿉니다' : undefined}
-                      accessibilityLabel={`${p.label} ${p.value ?? '측정 안 함'}${p.score != null ? `, ${p.score}점` : ''}`}
-                      style={[
-                        styles.vitalChip,
-                        {
-                          backgroundColor: theme.cardElevated,
-                          borderColor: p.score == null ? theme.border : SCORE_COLOR[p.score],
-                        },
-                      ]}
-                    >
-                      <Text style={[styles.vitalChipLabel, { color: theme.subText }]}>
-                        {p.label}
-                        {p.score != null ? ` ${p.score}점` : ''}
-                      </Text>
-                      <Text
+                  </Text>
+                  <Text style={[styles.riskSub, { color: theme.subText }]}>
+                    NEWS2 {aiResult.risk.complete ? '' : '최소 '}
+                    {aiResult.risk.sum}점
+                  </Text>
+                </View>
+                <View style={[styles.facilityChipRow, { marginBottom: 6 }]}>
+                  {aiResult.risk.params
+                    .filter((p) => p.score != null || p.key === 'oxygen')
+                    .map((p) => (
+                      <TouchableOpacity
+                        key={p.key}
+                        // 산소 투여는 말로 잘 안 하므로 대원이 눌러서 정한다. 다른 칸은 표시만
+                        disabled={p.key !== 'oxygen'}
+                        onPress={() => {
+                          const items = voiceRef.current?.items;
+                          if (!items) return;
+                          items.oxygen = items.oxygen !== true; // 모름 → 투여 → 없음 → 투여 …
+                          setAiResult({ ...aiResult, risk: news2(items) });
+                          Haptics.selectionAsync();
+                        }}
+                        accessibilityRole={p.key === 'oxygen' ? 'button' : undefined}
+                        accessibilityHint={p.key === 'oxygen' ? '눌러서 산소 투여 여부를 바꿉니다' : undefined}
+                        accessibilityLabel={`${p.label} ${p.value ?? '모름'}${p.score != null ? `, ${p.score}점` : ''}`}
                         style={[
-                          styles.vitalChipValue,
-                          { color: p.score == null ? theme.subText : SCORE_COLOR[p.score] },
+                          styles.vitalChip,
+                          {
+                            backgroundColor: theme.cardElevated,
+                            borderColor: p.score == null ? theme.border : SCORE_COLOR[p.score],
+                          },
                         ]}
                       >
-                        {p.value ?? (p.key === 'oxygen' ? '눌러 입력' : '—')}
-                      </Text>
-                    </TouchableOpacity>
-                  ))}
+                        <Text style={[styles.vitalChipLabel, { color: theme.subText }]}>
+                          {p.label}
+                          {p.score != null ? ` ${p.score}점` : ''}
+                        </Text>
+                        <Text
+                          style={[
+                            styles.vitalChipValue,
+                            { color: p.score == null ? theme.subText : SCORE_COLOR[p.score] },
+                          ]}
+                        >
+                          {p.value ?? '눌러 입력'}
+                        </Text>
+                      </TouchableOpacity>
+                    ))}
                 </View>
-
-                <Text style={[styles.facilityHeading, { color: theme.subText }]}>필요 시설</Text>
-                <View style={styles.facilityChipRow}>
-                  {aiResult.requiredFacilities.map((fac) => (
-                    <View
-                      key={fac}
-                      style={[
-                        styles.facilityChip,
-                        { backgroundColor: theme.cardElevated, borderColor: theme.border },
-                      ]}
-                    >
-                      <Text style={[styles.facilityChipText, { color: theme.text }]}>{fac}</Text>
-                    </View>
-                  ))}
-                </View>
-              </View>
-
-              {/* 인식된 말이 길면 카드 안에서만 스크롤 (아래 다시 말하기·밀어서 호출이 밀려나지 않게) */}
-              <View
-                style={[
-                  styles.transcriptDividerSection,
-                  { borderTopColor: isNightMode ? '#22252A' : '#E5E7EB' },
-                ]}
-              >
-                <ScrollView contentContainerStyle={styles.transcriptScrollContent}>
-                  <Text style={[styles.confirmedTranscript, { color: theme.text }]}>
-                    {aiResult.transcript}
+                {aiResult.risk.measured < 7 && (
+                  <Text style={[styles.missingText, { color: theme.subText }]}>
+                    미측정:{' '}
+                    {aiResult.risk.params
+                      .filter((p) => p.score == null && p.key !== 'oxygen')
+                      .map((p) => p.label)
+                      .join(' · ')}
                   </Text>
-                </ScrollView>
-              </View>
+                )}
+
+                {aiResult.requiredFacilities.length > 0 && (
+                  <>
+                    <Text style={[styles.facilityHeading, { color: theme.subText, marginTop: 14 }]}>
+                      더 말해 주면 좋은 것
+                    </Text>
+                    {aiResult.requiredFacilities.map((q) => (
+                      <Text key={q} style={[styles.askText, { color: theme.text }]}>
+                        · {q}
+                      </Text>
+                    ))}
+                  </>
+                )}
+
+                {aiResult.transcript ? (
+                  <View
+                    style={[
+                      styles.transcriptDividerSection,
+                      { borderTopColor: isNightMode ? '#22252A' : '#E5E7EB' },
+                    ]}
+                  >
+                    <Text style={[styles.confirmedTranscript, { color: theme.subText }]}>
+                      {aiResult.transcript}
+                    </Text>
+                  </View>
+                ) : null}
+              </ScrollView>
             </View>
 
             <TouchableOpacity
@@ -995,9 +1002,12 @@ export default function HomeScreen() {
                       {h.name}
                     </Text>
                     {h.acceptor ? (
-                      <Text style={[styles.acceptorText, { color: theme.subText }]} numberOfLines={1}>
-                        수락: {h.acceptor} (들은 그대로)
-                      </Text>
+                      <View style={styles.acceptorBox} accessibilityLabel={`수락자 ${h.acceptor}, 음성 인식 그대로`}>
+                        <Text style={styles.acceptorLabel}>수락자 · 들은 그대로</Text>
+                        <Text style={styles.acceptorText} numberOfLines={2}>
+                          {h.acceptor}
+                        </Text>
+                      </View>
                     ) : null}
 
                     <View style={styles.firstEtaBlock}>
@@ -1045,9 +1055,12 @@ export default function HomeScreen() {
                         {h.name}
                       </Text>
                       {h.acceptor ? (
-                        <Text style={[styles.acceptorText, { color: theme.subText }]} numberOfLines={1}>
-                          수락: {h.acceptor} (들은 그대로)
-                        </Text>
+                        <View style={styles.acceptorBox} accessibilityLabel={`수락자 ${h.acceptor}, 음성 인식 그대로`}>
+                          <Text style={styles.acceptorLabel}>수락자 · 들은 그대로</Text>
+                          <Text style={styles.acceptorText} numberOfLines={2}>
+                            {h.acceptor}
+                          </Text>
+                        </View>
                       ) : null}
                     </View>
 
@@ -1112,9 +1125,12 @@ export default function HomeScreen() {
           </Text>
           <Text style={styles.connectingSubTitle}>직통 연결 중</Text>
           {selectedHospital.acceptor ? (
-            <Text style={[styles.acceptorText, { color: theme.subText }]}>
-              수락: {selectedHospital.acceptor} (들은 그대로)
-            </Text>
+            <View style={styles.acceptorBox} accessibilityLabel={`수락자 ${selectedHospital.acceptor}, 음성 인식 그대로`}>
+              <Text style={styles.acceptorLabel}>수락자 · 들은 그대로</Text>
+              <Text style={styles.acceptorText} numberOfLines={2}>
+                {selectedHospital.acceptor}
+              </Text>
+            </View>
           ) : null}
           <Text style={[styles.connectingCancelInfo, { color: theme.subText }]}>
             ■ 나머지 {canceledCount}곳 호출 취소됨
@@ -1407,10 +1423,27 @@ const styles = StyleSheet.create({
   ktasChipNum: { fontSize: 18, fontWeight: '900' },
   vitalChip: { borderWidth: 2, borderRadius: 8, paddingHorizontal: 8, paddingVertical: 4, minWidth: 64 },
   vitalChipLabel: { fontSize: 11 },
-  acceptorText: { fontSize: 13, marginTop: 4 },
+  acceptorBox: {
+    marginTop: 10,
+    alignSelf: 'flex-start',
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: '#22C55E',
+    backgroundColor: 'rgba(34,197,94,0.14)',
+  },
+  acceptorLabel: { color: '#22C55E', fontSize: 12, fontWeight: '600' },
+  acceptorText: { color: '#22C55E', fontSize: 18, fontWeight: 'bold', marginTop: 2 },
+  riskRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 10 },
+  riskDot: { width: 12, height: 12, borderRadius: 6 },
+  riskText: { fontSize: 18, fontWeight: 'bold' },
+  riskSub: { fontSize: 13 },
+  missingText: { fontSize: 12, marginTop: 2 },
+  askText: { fontSize: 15, lineHeight: 22 },
   vitalChipValue: { fontSize: 15, fontWeight: 'bold' },
   ktasChipName: { fontSize: 11, fontWeight: '600' },
-  conditionHugeText: { fontSize: 40, fontWeight: '900', marginBottom: 18 },
+  conditionHugeText: { fontSize: 34, fontWeight: '900', marginBottom: 16 },
   facilityHeading: { fontSize: 13, marginBottom: 10 },
   facilityChipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   facilityChip: {
@@ -1420,8 +1453,7 @@ const styles = StyleSheet.create({
     paddingVertical: 10,
   },
   facilityChipText: { fontSize: 15, fontWeight: 'bold' },
-  transcriptDividerSection: { flex: 1, borderTopWidth: 1, paddingTop: 16, marginTop: 16 },
-  transcriptScrollContent: { flexGrow: 1, justifyContent: 'flex-end' },
+  transcriptDividerSection: { borderTopWidth: 1, paddingTop: 14, marginTop: 16 },
   confirmedTranscript: { fontSize: 16, fontWeight: '600', lineHeight: 24 },
   reRecordBtn: {
     height: 64,
