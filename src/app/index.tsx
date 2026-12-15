@@ -31,7 +31,6 @@ interface ClassificationResult {
   condition: string;
   requiredFacilities: string[];
   transcript: string;
-  urgencyLabel: string;
 }
 
 interface HospitalCall {
@@ -55,10 +54,16 @@ const STATUS_LABEL: Record<api.ServerCallStatus, CallStatus> = {
   CANCELLED: '거절',
 };
 
-const SEVERITY = ['', '최중증', '중증', '경증', '경증', '경증'];
+// KTAS 단계 이름. 12/15 교수님 피드백: AI가 매기지 않고 구급대원이 직접 고른다
+const KTAS_LEVELS = [
+  { level: 1, name: '소생' },
+  { level: 2, name: '긴급' },
+  { level: 3, name: '응급' },
+  { level: 4, name: '준응급' },
+  { level: 5, name: '비응급' },
+];
 
 const toResult = (v: api.VoiceResult): ClassificationResult => ({
-  urgencyLabel: `KTAS ${v.ktasLevel} · ${SEVERITY[v.ktasLevel] ?? ''}`,
   condition: v.items.emergencyType ?? v.items.chiefComplaint ?? '기타',
   // 서버가 필요 시설을 주지 않아, 그 자리에 AI가 되묻는 질문을 보여 준다
   requiredFacilities: v.questions ?? [],
@@ -82,6 +87,7 @@ export default function HomeScreen() {
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const dispatchIdRef = useRef<number | null>(null);
   const voiceRef = useRef<api.VoiceResult | null>(null);
+  const [ktas, setKtas] = useState<number | null>(null); // 화면 표시용. 호출에 쓰는 값은 voiceRef.current.ktasLevel
   const callsStartedForRef = useRef<number | null>(null); // 같은 출동에 호출 시작을 두 번 보내지 않게
   const [aiResult, setAiResult] = useState<ClassificationResult | null>(null);
 
@@ -123,7 +129,15 @@ export default function HomeScreen() {
         callSlideAnim.setValue(x);
       },
       onPanResponderRelease: (_, g) => {
-        if (maxCallSlideRef.current > 0 && g.dx >= maxCallSlideRef.current * 0.75) {
+        const reached = maxCallSlideRef.current > 0 && g.dx >= maxCallSlideRef.current * 0.75;
+        if (reached && voiceRef.current?.ktasLevel == null) {
+          // KTAS를 고르기 전에는 호출하지 않는다 (서버도 KTAS 없으면 호출을 거부)
+          Animated.spring(callSlideAnim, { toValue: 0, useNativeDriver: false }).start();
+          Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
+          Alert.alert('KTAS를 먼저 고르세요', '위의 KTAS 1~5 중 하나를 눌러 주세요.');
+          return;
+        }
+        if (reached) {
           Animated.timing(callSlideAnim, {
             toValue: maxCallSlideRef.current,
             duration: 120,
@@ -340,7 +354,7 @@ export default function HomeScreen() {
     (async () => {
       try {
         if (firstTime) {
-          await api.confirmPatient(dispatchId, voiceRef.current!.items);
+          await api.confirmPatient(dispatchId, voiceRef.current!.items, voiceRef.current!.ktasLevel!);
           await api.startCalls(dispatchId);
           callsStartedForRef.current = dispatchId;
         }
@@ -465,6 +479,7 @@ export default function HomeScreen() {
           }
           const v = await api.uploadVoice(dispatchIdRef.current, uri);
           voiceRef.current = v;
+          setKtas(v.ktasLevel);
           setAiResult(toResult(v));
         } catch (e) {
           console.error('음성 분석 실패:', e);
@@ -482,6 +497,7 @@ export default function HomeScreen() {
   const resetAllToHome = () => {
     dispatchIdRef.current = null;
     voiceRef.current = null;
+    setKtas(null);
     setIsRecording(false);
     setAiResult(null);
     setSelectedHospital(null);
@@ -600,7 +616,40 @@ export default function HomeScreen() {
           <View style={styles.resultWrapper}>
             <View style={[styles.aiResultCard, { backgroundColor: theme.card }]}>
               <View>
-                <Text style={styles.urgencyBadgeText}>◆ {aiResult.urgencyLabel}</Text>
+                <Text style={[styles.facilityHeading, { color: theme.subText }]}>
+                  KTAS · 구급대원이 선택
+                </Text>
+                <View style={[styles.facilityChipRow, { marginBottom: 16 }]} accessibilityRole="radiogroup">
+                  {KTAS_LEVELS.map(({ level, name }) => {
+                    const selected = ktas === level;
+                    return (
+                      <TouchableOpacity
+                        key={level}
+                        accessibilityRole="radio"
+                        accessibilityState={{ selected }}
+                        accessibilityLabel={`KTAS ${level} ${name}`}
+                        onPress={() => {
+                          if (voiceRef.current) voiceRef.current.ktasLevel = level;
+                          setKtas(level);
+                          Haptics.selectionAsync();
+                        }}
+                        style={[
+                          styles.ktasChip,
+                          selected
+                            ? { backgroundColor: '#EAB308', borderColor: '#EAB308' }
+                            : { backgroundColor: theme.cardElevated, borderColor: theme.border },
+                        ]}
+                      >
+                        <Text style={[styles.ktasChipNum, { color: selected ? '#111827' : theme.text }]}>
+                          {level}
+                        </Text>
+                        <Text style={[styles.ktasChipName, { color: selected ? '#111827' : theme.subText }]}>
+                          {name}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
                 <Text style={[styles.conditionHugeText, { color: theme.text }]}>
                   {aiResult.condition}
                 </Text>
@@ -1273,7 +1322,16 @@ const styles = StyleSheet.create({
     padding: 20,
     justifyContent: 'space-between',
   },
-  urgencyBadgeText: { color: '#FACC15', fontSize: 13, fontWeight: 'bold', marginBottom: 8 },
+  ktasChip: {
+    flex: 1,
+    minHeight: 48,
+    borderWidth: 1,
+    borderRadius: 8,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  ktasChipNum: { fontSize: 18, fontWeight: '900' },
+  ktasChipName: { fontSize: 11, fontWeight: '600' },
   conditionHugeText: { fontSize: 40, fontWeight: '900', marginBottom: 18 },
   facilityHeading: { fontSize: 13, marginBottom: 10 },
   facilityChipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },

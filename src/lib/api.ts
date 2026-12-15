@@ -19,7 +19,7 @@ export interface ServerCall {
 }
 
 export interface VoiceResult {
-  ktasLevel: number;
+  ktasLevel: number | null; // 대원이 "KTAS 2"처럼 말했을 때만 값. AI는 KTAS를 매기지 않는다 (12/15 피드백)
   category: string;
   items: Record<string, any>;
   missing: string[];
@@ -67,8 +67,8 @@ export async function uploadVoice(dispatchId: number, uri: string): Promise<Voic
   return api<VoiceResult>(`/api/dispatches/${dispatchId}/voice`, { method: 'POST', body: form });
 }
 
-// AI가 뽑은 항목을 그대로 확정한다 (수정 화면은 아직 없음)
-export function confirmPatient(dispatchId: number, items: Record<string, any>) {
+// AI가 뽑은 항목을 그대로 확정한다 (수정 화면은 아직 없음). KTAS는 대원이 고른 값
+export function confirmPatient(dispatchId: number, items: Record<string, any>, ktasLevel: number) {
   const list = (v: unknown) => (Array.isArray(v) ? v.join(', ') : v ?? null);
   return api(
     `/api/dispatches/${dispatchId}/patient`,
@@ -90,6 +90,7 @@ export function confirmPatient(dispatchId: number, items: Record<string, any>) {
       onsetAt: /^\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d)?\+09:00$/.test(items.onsetTime ?? '')
         ? items.onsetTime.slice(0, 16) + ':00'
         : null,
+      ktasLevel,
     })
   );
 }
