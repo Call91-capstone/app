@@ -1054,15 +1054,15 @@ export default function HomeScreen() {
                       <Text style={[styles.secondHospitalName, { color: theme.text }]}>
                         {h.name}
                       </Text>
-                      {h.acceptor ? (
-                        <View style={styles.acceptorBox} accessibilityLabel={`수락자 ${h.acceptor}, 음성 인식 그대로`}>
-                          <Text style={styles.acceptorLabel}>수락자 · 들은 그대로</Text>
-                          <Text style={styles.acceptorText} numberOfLines={2}>
-                            {h.acceptor}
-                          </Text>
-                        </View>
-                      ) : null}
                     </View>
+                    {h.acceptor ? (
+                      <View style={styles.acceptorBox} accessibilityLabel={`수락자 ${h.acceptor}, 음성 인식 그대로`}>
+                        <Text style={styles.acceptorLabel}>수락자 · 들은 그대로</Text>
+                        <Text style={styles.acceptorText} numberOfLines={2}>
+                          {h.acceptor}
+                        </Text>
+                      </View>
+                    ) : null}
 
                     <View style={styles.secondBottomRow}>
                       <View style={{ flexDirection: 'row', alignItems: 'baseline' }}>
@@ -1425,7 +1425,6 @@ const styles = StyleSheet.create({
   vitalChipLabel: { fontSize: 11 },
   acceptorBox: {
     marginTop: 10,
-    alignSelf: 'flex-start',
     paddingHorizontal: 12,
     paddingVertical: 8,
     borderRadius: 10,
