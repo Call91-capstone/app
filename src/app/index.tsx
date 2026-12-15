@@ -42,6 +42,7 @@ interface HospitalCall {
   distance: number;
   etaMin: number;
   status: CallStatus;
+  acceptor: string | null;
 }
 
 const STATUS_LABEL: Record<api.ServerCallStatus, CallStatus> = {
@@ -349,6 +350,7 @@ export default function HomeScreen() {
           distance: Math.round((c.distanceKm ?? 0) * 10) / 10,
           etaMin: c.etaMin ?? 0,
           status: STATUS_LABEL[c.status] ?? '대기', // 서버에 새 상태가 생겨도 빈칸 대신 '대기'
+          acceptor: c.acceptor ?? null,
         }))
       );
     };
@@ -992,6 +994,11 @@ export default function HomeScreen() {
                     <Text style={[styles.firstHospitalName, { color: theme.text }]}>
                       {h.name}
                     </Text>
+                    {h.acceptor ? (
+                      <Text style={[styles.acceptorText, { color: theme.subText }]} numberOfLines={1}>
+                        수락: {h.acceptor} (들은 그대로)
+                      </Text>
+                    ) : null}
 
                     <View style={styles.firstEtaBlock}>
                       <Text style={[styles.firstEtaHuge, { color: theme.text }]}>
@@ -1037,6 +1044,11 @@ export default function HomeScreen() {
                       <Text style={[styles.secondHospitalName, { color: theme.text }]}>
                         {h.name}
                       </Text>
+                      {h.acceptor ? (
+                        <Text style={[styles.acceptorText, { color: theme.subText }]} numberOfLines={1}>
+                          수락: {h.acceptor} (들은 그대로)
+                        </Text>
+                      ) : null}
                     </View>
 
                     <View style={styles.secondBottomRow}>
@@ -1099,6 +1111,11 @@ export default function HomeScreen() {
             {selectedHospital.name}
           </Text>
           <Text style={styles.connectingSubTitle}>직통 연결 중</Text>
+          {selectedHospital.acceptor ? (
+            <Text style={[styles.acceptorText, { color: theme.subText }]}>
+              수락: {selectedHospital.acceptor} (들은 그대로)
+            </Text>
+          ) : null}
           <Text style={[styles.connectingCancelInfo, { color: theme.subText }]}>
             ■ 나머지 {canceledCount}곳 호출 취소됨
           </Text>
@@ -1390,6 +1407,7 @@ const styles = StyleSheet.create({
   ktasChipNum: { fontSize: 18, fontWeight: '900' },
   vitalChip: { borderWidth: 2, borderRadius: 8, paddingHorizontal: 8, paddingVertical: 4, minWidth: 64 },
   vitalChipLabel: { fontSize: 11 },
+  acceptorText: { fontSize: 13, marginTop: 4 },
   vitalChipValue: { fontSize: 15, fontWeight: 'bold' },
   ktasChipName: { fontSize: 11, fontWeight: '600' },
   conditionHugeText: { fontSize: 40, fontWeight: '900', marginBottom: 18 },

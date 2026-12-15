@@ -16,6 +16,7 @@ export interface ServerCall {
   status: ServerCallStatus;
   distanceKm: number | null;
   etaMin: number | null;
+  acceptor: string | null; // 수락한 사람이 말한 성함·직책 (음성 인식 그대로)
 }
 
 export interface VoiceResult {
