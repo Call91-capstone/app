@@ -2,7 +2,18 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
-import { getRequests, HospitalRequest, HospitalResponse, mockRequests, respond } from '@/lib/hospital';
+import {
+  ArrivalItem,
+  BAD_FORMAT,
+  compareArrival,
+  CONSCIOUSNESS,
+  getRequests,
+  HospitalRequest,
+  HospitalResponse,
+  mockRequests,
+  respond,
+  saveArrival,
+} from '@/lib/hospital';
 import { news2 } from '@/lib/news2';
 
 const NAVY = '#1F2A44';
@@ -34,6 +45,7 @@ const ktasLabel = (r: HospitalRequest) => (r.ktasLevel ? `KTAS ${r.ktasLevel} ·
 const urgent = (r: HospitalRequest) => (r.ktasLevel ?? 9) <= 2;
 
 function statusText(r: HospitalRequest, now: number) {
+  if (r.status === 'SELECTED') return '수용 확정';
   if (DONE.has(r.status)) return '수락함';
   if (r.status === 'REJECTED') return '거절함';
   if (r.status === 'DOCTOR_CHECKING')
@@ -53,6 +65,7 @@ export default function HospitalDashboard() {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   // server 진행 목록은 거절한 요청을 빼므로, 방금 내가 답한 요청이 사라지면 그 결과를 보여 준다
+  const [openedId, setOpenedId] = useState<number | null>(null); // 수용 확정 화면(목업 2쪽)으로 연 요청
   const [lastAnswer, setLastAnswer] = useState<{ callId: number; result: HospitalResponse } | null>(null);
   const loading = useRef(false);
 
@@ -102,7 +115,10 @@ export default function HospitalDashboard() {
     const acceptor = staff.trim() || null;
     if (isMock) {
       const waitUntil = result === 'DOCTOR_CHECKING' ? new Date(Date.now() + 120_000).toISOString() : sel.waitUntil;
-      setRows((rs) => rs.map((r) => (r.callId === sel.callId ? { ...r, status: result, waitUntil, acceptor } : r)));
+      // 예시 데이터: 구급대의 병원 선택을 기다리지 않고 바로 수용 확정으로 (2쪽 화면을 보이기 위해)
+      const status = result === 'ACCEPTED' ? 'SELECTED' : result;
+      const respondedAt = new Date().toISOString();
+      setRows((rs) => rs.map((r) => (r.callId === sel.callId ? { ...r, status, waitUntil, acceptor, respondedAt } : r)));
       return;
     }
     setBusy(true);
@@ -118,6 +134,12 @@ export default function HospitalDashboard() {
     load(); // 보낸 뒤 목록 갱신 (실패해도 3초 뒤 다시 읽음)
   };
 
+  // 열어 둔 요청이 목록에서 빠져도(재조회·상태 변화) 쓰던 기록이 사라지지 않게 마지막으로 본 값을 유지
+  const lastOpened = useRef<HospitalRequest | null>(null);
+  const found = openedId == null ? undefined : rows.find((r) => r.callId === openedId);
+  if (found) lastOpened.current = found;
+  const opened = openedId == null ? undefined : found ?? (lastOpened.current?.callId === openedId ? lastOpened.current : undefined);
+
   return (
     <View style={s.page}>
       <View style={s.header}>
@@ -128,6 +150,11 @@ export default function HospitalDashboard() {
             <Text style={s.headerSub}>{HOSPITAL_NAME}</Text>
           </View>
         </View>
+        {opened ? (
+          <Pressable accessibilityRole="button" onPress={() => setOpenedId(null)} style={s.pill}>
+            <Text style={[s.pillText, { fontWeight: '700' }]}>← 요청 목록</Text>
+          </Pressable>
+        ) : (
         <View style={[s.row, { gap: 8 }]}>
           <View style={[s.pill, s.row]}>
             <Text style={s.pillText}>근무자 </Text>
@@ -146,9 +173,12 @@ export default function HospitalDashboard() {
           </Text>
           <Text style={[s.pill, s.pillWhite]} accessibilityState={{ disabled: true }}>오늘 기록</Text>
         </View>
+        )}
       </View>
 
-      {sorted.length === 0 ? (
+      {opened ? (
+        <Confirmed key={opened.callId} r={opened} now={now} isMock={isMock} />
+      ) : sorted.length === 0 ? (
         <Text style={s.empty}>지금 들어온 수용 요청이 없어요.</Text>
       ) : (
         <ScrollView contentContainerStyle={s.body}>
@@ -205,8 +235,9 @@ export default function HospitalDashboard() {
               <Text style={s.cardTitle}>수용 응답</Text>
               {DONE.has(sel.status) || sel.status === 'REJECTED' ? (
                 <Text style={[s.doneText, { color: DONE.has(sel.status) ? RED : NAVY }]}>
-                  {DONE.has(sel.status) ? '수락했어요' : '거절했어요'}
+                  {sel.status === 'SELECTED' ? '수용 확정' : DONE.has(sel.status) ? '수락했어요' : '거절했어요'}
                   {sel.acceptor ? `\n${sel.acceptor}` : ''}
+                  {sel.status === 'ACCEPTED' && <Text style={s.small}>{'\n'}구급대의 병원 선택을 기다리는 중</Text>}
                 </Text>
               ) : (
                 <>
@@ -229,6 +260,11 @@ export default function HospitalDashboard() {
                     <Text style={s.btnText}>거절</Text>
                   </Pressable>
                 </>
+              )}
+              {sel.status === 'SELECTED' && (
+                <Pressable accessibilityRole="button" onPress={() => setOpenedId(sel.callId)} style={[s.btn, { backgroundColor: NAVY }]}>
+                  <Text style={[s.btnText, { color: '#fff' }]}>수용 확정 화면 →</Text>
+                </Pressable>
               )}
               {error && <Text style={[s.small, { color: RED, marginTop: 8 }]}>{error}</Text>}
             </View>
@@ -357,6 +393,232 @@ function Detail({ r, now }: { r: HospitalRequest; now: number }) {
   );
 }
 
+// 도착 전 준비 (목업 2쪽): 4대 응급 상황별로 미리 띄워 주는 항목. 화면에서만 체크 (저장 안 함)
+const PREP: Record<string, string[]> = {
+  MI: ['심장내과 당직의 호출', '심도자실(시술실) 대기 요청', '12유도 심전도 · 제세동기 준비', '소생실 병상 배정'],
+  STROKE: ['신경과 당직의 호출', '뇌 CT·MRI 대기 요청', '혈전용해제 준비', '병상 배정'],
+  SEVERE_TRAUMA: ['외상외과 당직의 호출', '수술실 대기 요청', '수혈 준비', '소생실 병상 배정'],
+  CARDIAC_ARREST: ['소생팀 호출', '제세동기 · 기도삽관 준비', '소생실 병상 배정'],
+};
+const PREP_DEFAULT = ['담당 진료과 당직의 호출', '병상 배정'];
+const ARRIVAL_ROWS: { key: ArrivalItem; label: string }[] = [
+  { key: 'consciousness', label: '의식' },
+  { key: 'bloodPressure', label: '혈압' },
+  { key: 'spo2', label: '산소포화도' },
+];
+
+function Confirmed({ r, now, isMock }: { r: HospitalRequest; now: number; isMock: boolean }) {
+  const [checked, setChecked] = useState<Record<string, boolean>>({});
+  const [actual, setActual] = useState<Record<ArrivalItem, string>>({ consciousness: '', bloodPressure: '', spo2: '' });
+  const [ktas, setKtas] = useState<number | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [saved, setSaved] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const savingRef = useRef(false); // 같은 순간 두 번 눌러도 한 번만 보냄
+  const v = r.patient.vitalSigns;
+  // 비교 기준은 화면을 연 순간의 구급대 전달 값으로 고정 (3초 재조회로 바뀌어도 본 것과 저장되는 것이 같게)
+  const [sent] = useState<Record<ArrivalItem, unknown>>(() => ({
+    consciousness: r.patient.consciousness,
+    bloodPressure: v.bloodPressure,
+    spo2: v.spo2 != null ? `${v.spo2}%` : null,
+  }));
+  const [sentKtas] = useState(r.ktasLevel);
+  // shortcut: server가 최근 GPS 기준 도착 시각(arrivalAt)을 주기 전에는 요청 시각 + 도착 예정 분으로 (TOSS 28)
+  const arrivalMs = r.arrivalAt ? Date.parse(r.arrivalAt) : r.etaMin != null ? Date.parse(r.calledAt) + r.etaMin * 60_000 : NaN;
+  const km = r.remainingKm ?? r.distanceKm;
+  const prep = (r.category && PREP[r.category]) || PREP_DEFAULT;
+  const diffs = ARRIVAL_ROWS.map((row) => ({ ...row, result: compareArrival(row.key, sent[row.key], actual[row.key]) }));
+  const filled = diffs.every((d) => d.result != null && d.result !== BAD_FORMAT) && ktas != null;
+  const left = (arrivalMs - now) / 1000;
+  const countdown = !Number.isFinite(left) ? '미정' : mmss(left);
+
+  const save = async () => {
+    if (!filled || savingRef.current || saved) return;
+    setError(null);
+    const changed = diffs.filter((d) => d.result !== '일치');
+    const ktasChanged = sentKtas != null && ktas !== sentKtas;
+    const note = [
+      ...changed.map((d) => `${d.label} ${sent[d.key] ?? '-'} → ${actual[d.key].trim()} (${d.result})`),
+      ktasChanged ? `KTAS ${sentKtas} → ${ktas}` : null,
+    ]
+      .filter(Boolean)
+      .join(', ');
+    if (isMock) {
+      setSaved('기록했어요 (예시 데이터라 서버에는 저장하지 않았어요)');
+      return;
+    }
+    savingRef.current = true;
+    setSaving(true);
+    try {
+      await saveArrival(r.dispatchId, {
+        actualKtasLevel: ktas!,
+        actualCondition: JSON.stringify(Object.fromEntries(ARRIVAL_ROWS.map((row) => [row.key, actual[row.key].trim()]))),
+        mismatch: changed.length > 0 || ktasChanged,
+        note: note || '전달 내용과 일치',
+      });
+      setSaved('기록했어요. 분쟁 시 근거로 보관돼요.');
+    } catch (e) {
+      const msg = (e as Error).message;
+      // 출동마다 도착 기록은 하나 (server UNIQUE): 이미 있으면 다시 보내지 않게
+      if (/→ 409/.test(msg)) setSaved('이미 기록돼 있어요.');
+      else setError(`저장하지 못했어요. 다시 눌러 주세요. (${msg})`);
+    } finally {
+      savingRef.current = false;
+      setSaving(false);
+    }
+  };
+
+  return (
+    <ScrollView contentContainerStyle={{ padding: 24, gap: 16 }}>
+      <View style={[s.card, s.row, { justifyContent: 'space-between', gap: 16 }]}>
+        <View style={{ flexShrink: 1 }}>
+          <Text style={[s.small, { color: RED, fontWeight: '700' }]}>수용 확정 · 다른 병원에는 종료 안내 완료</Text>
+          <Text style={[s.detailTitle, { marginVertical: 4 }]}>
+            {title(r)}
+            {ageSex(r.patient, true) ? ` · ${ageSex(r.patient, true)}` : ''}
+          </Text>
+          <Text style={[s.small, { fontSize: 14 }]}>
+            {[r.ktasLevel && `KTAS ${r.ktasLevel} ${KTAS_NAME[r.ktasLevel]}`, r.teamName, r.respondedAt && `${hhmm(r.respondedAt)} 수락`]
+              .filter(Boolean)
+              .join(' · ')}
+          </Text>
+        </View>
+        <View style={[s.row, { gap: 20 }]}>
+          <View style={{ alignItems: 'flex-end' }}>
+            <Text style={s.small}>도착까지</Text>
+            <Text style={s.countdown} accessibilityRole="timer" accessibilityLabel="도착까지 남은 시간">
+              {countdown}
+            </Text>
+            {Number.isFinite(left) && left <= 0 && <Text style={[s.small, { color: RED }]}>예정 시각 지남</Text>}
+            {km != null && <Text style={s.small}>{km.toFixed(1)}km 남음</Text>}
+          </View>
+          <Text style={[s.btn, s.btnOutline, s.btnText, { marginBottom: 0, paddingHorizontal: 16, opacity: 0.55 }]} accessibilityState={{ disabled: true }}>
+            구급대원과 직접 통화
+          </Text>
+        </View>
+      </View>
+
+      <View style={[s.row, { gap: 16, alignItems: 'stretch' }]}>
+        <View style={[s.card, { flex: 1 }]}>
+          <Text style={[s.cardTitle, { marginBottom: 4 }]}>도착 전 준비</Text>
+          <Text style={[s.small, { marginBottom: 12 }]}>환자 정보에 맞춰 준비할 항목을 미리 띄워 줍니다.</Text>
+          {prep.map((item) => (
+            <Pressable
+              key={item}
+              accessibilityRole="checkbox"
+              accessibilityState={{ checked: !!checked[item] }}
+              onPress={() => setChecked((c) => ({ ...c, [item]: !c[item] }))}
+              style={[s.row, s.prepItem]}>
+              <Text style={[s.checkbox, checked[item] && s.checkboxOn]}>{checked[item] ? '✓' : ''}</Text>
+              <Text style={{ fontSize: 14, color: '#374151' }}>{item}</Text>
+            </Pressable>
+          ))}
+        </View>
+        <View style={[s.card, { flex: 1 }]}>
+          <Text style={s.cardTitle}>환자 요약 (구급대 전달)</Text>
+          <View style={[s.factGrid, { marginTop: 0 }]}>
+            {[
+              ['의식', r.patient.consciousness],
+              ['혈압', v.bloodPressure],
+              ['맥박 · 호흡', `${v.pulse ?? '-'} · ${v.respiratoryRate ?? '-'}`],
+              ['산소포화도', v.spo2 != null ? `${v.spo2}%` : null],
+              ['복용 약', r.patient.medications],
+              ['수술 이력', r.patient.surgeryHistory],
+            ].map(([k, val]) => (
+              <Text key={k} style={[s.fact, { backgroundColor: BG, borderWidth: 0 }]}>
+                <Text style={{ fontWeight: '700' }}>{k} </Text>
+                {val ?? '-'}
+              </Text>
+            ))}
+          </View>
+        </View>
+      </View>
+
+      <View style={s.card}>
+        <View style={[s.row, { justifyContent: 'space-between', marginBottom: 12 }]}>
+          <Text style={[s.cardTitle, { marginBottom: 0 }]}>도착 후 기록 · 전달 내용과 실제 상태 비교</Text>
+          <Text style={s.small}>분쟁 시 근거로 보관 · 이름 등 식별정보 제외</Text>
+        </View>
+        <View style={[s.row, s.tableHead]}>
+          {['항목', '구급대 전달', '도착 시 실제', '차이'].map((h) => (
+            <Text key={h} style={[s.tableCell, { fontWeight: '700' }]}>{h}</Text>
+          ))}
+        </View>
+        {diffs.map((d) => (
+          <View key={d.key} style={[s.row, s.tableRow]}>
+            <Text style={[s.tableCell, { fontWeight: '700' }]}>{d.label}</Text>
+            <Text style={s.tableCell}>{String(sent[d.key] ?? '-')}</Text>
+            <View style={s.tableCell}>
+              {d.key === 'consciousness' ? (
+                <View style={[s.row, { gap: 6, flexWrap: 'wrap' }]} accessibilityRole="radiogroup" accessibilityLabel="도착 시 의식">
+                  {CONSCIOUSNESS.map((c) => (
+                    <Pressable
+                      key={c}
+                      accessibilityRole="radio"
+                      accessibilityState={{ selected: actual.consciousness === c }}
+                      disabled={!!saved}
+                      onPress={() => setActual((a) => ({ ...a, consciousness: c }))}
+                      style={[s.chip, actual.consciousness === c && { backgroundColor: NAVY, borderColor: NAVY }]}>
+                      <Text style={{ color: actual.consciousness === c ? '#fff' : NAVY, fontSize: 13, fontWeight: '600' }}>{c}</Text>
+                    </Pressable>
+                  ))}
+                </View>
+              ) : (
+              <TextInput
+                value={actual[d.key]}
+                onChangeText={(t) => setActual((a) => ({ ...a, [d.key]: t }))}
+                editable={!saved}
+                placeholder={String(sent[d.key] ?? '')}
+                placeholderTextColor="#C0C4CC"
+                accessibilityLabel={`${d.label} 도착 시 실제 값 (예: ${d.key === 'bloodPressure' ? '90/60' : '91'})`}
+                style={s.input}
+              />
+              )}
+            </View>
+            <Text style={[s.tableCell, (d.result?.includes('악화') || d.result === BAD_FORMAT) && { color: RED, fontWeight: '700' }]}>
+              {d.result === BAD_FORMAT ? `${BAD_FORMAT} (예: ${d.key === 'bloodPressure' ? '90/60' : '91'})` : d.result ?? ''}
+            </Text>
+          </View>
+        ))}
+        <View style={[s.row, s.tableRow]}>
+          <Text style={[s.tableCell, { fontWeight: '700' }]}>KTAS (필수)</Text>
+          <Text style={s.tableCell}>{sentKtas ?? '-'}</Text>
+          <View style={[s.tableCell, s.row, { gap: 6 }]} accessibilityRole="radiogroup" accessibilityLabel="도착 시 KTAS">
+            {[1, 2, 3, 4, 5].map((n) => (
+              <Pressable
+                key={n}
+                accessibilityRole="radio"
+                accessibilityState={{ selected: ktas === n }}
+                accessibilityLabel={`도착 시 KTAS ${n}`}
+                disabled={!!saved}
+                onPress={() => setKtas(n)}
+                style={[s.ktasChip, ktas === n && { backgroundColor: NAVY, borderColor: NAVY }]}>
+                <Text style={{ color: ktas === n ? '#fff' : NAVY, fontWeight: '700' }}>{n}</Text>
+              </Pressable>
+            ))}
+          </View>
+          <Text style={[s.tableCell, ktas != null && sentKtas != null && ktas !== sentKtas && { color: RED, fontWeight: '700' }]}>
+            {ktas == null || sentKtas == null ? '' : ktas === sentKtas ? '일치' : '차이 있음'}
+          </Text>
+        </View>
+        <View style={[s.row, { justifyContent: 'flex-end', gap: 12, marginTop: 16 }]}>
+          {error && <Text style={[s.small, { color: RED, flexShrink: 1 }]}>{error}</Text>}
+          {saved && <Text style={[s.small, { color: '#15803D', fontWeight: '700' }]}>{saved}</Text>}
+          {!saved && !filled && <Text style={s.small}>세 항목과 KTAS를 모두 적으면 저장할 수 있어요</Text>}
+          <Pressable
+            accessibilityRole="button"
+            disabled={!filled || saving || !!saved}
+            onPress={save}
+            style={[s.btn, { backgroundColor: NAVY, marginBottom: 0, paddingHorizontal: 20 }, (!filled || saving || !!saved) && { opacity: 0.4 }]}>
+            <Text style={[s.btnText, { color: '#fff' }]}>{saving ? '저장 중…' : '기록 저장'}</Text>
+          </Pressable>
+        </View>
+      </View>
+    </ScrollView>
+  );
+}
+
 const s = StyleSheet.create({
   page: { flex: 1, backgroundColor: BG },
   row: { flexDirection: 'row', alignItems: 'center' },
@@ -405,5 +667,15 @@ const s = StyleSheet.create({
   btnNavy: { backgroundColor: NAVY, color: '#fff', fontWeight: '700', marginTop: 10 },
   btnText: { fontSize: 16, fontWeight: '700', color: NAVY },
   doneText: { fontSize: 20, fontWeight: '800', textAlign: 'center', paddingVertical: 20 },
+  countdown: { fontSize: 44, fontWeight: '900', color: RED, lineHeight: 50 },
+  prepItem: { backgroundColor: BG, borderRadius: 8, padding: 12, gap: 12, marginBottom: 8 },
+  checkbox: { width: 20, height: 20, borderWidth: 1.5, borderColor: '#9CA3AF', borderRadius: 4, textAlign: 'center', color: '#fff', fontWeight: '900', lineHeight: 17 },
+  checkboxOn: { backgroundColor: RED, borderColor: RED },
+  tableHead: { backgroundColor: BG, borderRadius: 8, paddingVertical: 10 },
+  tableRow: { borderBottomWidth: 1, borderBottomColor: '#F0F1F3', paddingVertical: 10 },
+  tableCell: { flex: 1, paddingHorizontal: 10, fontSize: 14, color: '#374151' },
+  input: { borderWidth: 1, borderColor: '#D1D5DB', borderRadius: 8, paddingHorizontal: 10, paddingVertical: 8, maxWidth: 160, fontSize: 14 },
+  chip: { borderWidth: 1.5, borderColor: '#D1D5DB', borderRadius: 8, paddingHorizontal: 8, paddingVertical: 5 },
+  ktasChip: { width: 34, height: 34, borderRadius: 8, borderWidth: 1.5, borderColor: '#D1D5DB', alignItems: 'center', justifyContent: 'center' },
   select: { borderWidth: 1, borderColor: '#D1D5DB', borderRadius: 8, padding: 10, marginTop: 6, color: '#374151' },
 });

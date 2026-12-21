@@ -2,8 +2,10 @@
 import type { ServerCallStatus } from './api';
 
 const BASE = process.env.EXPO_PUBLIC_API_URL ?? 'http://localhost:8080';
-// shortcut: 로그인이 없어 병원 ID를 환경변수로 고정 (구급대원 ID와 같은 방식), 로그인이 생기면 그 값으로
-export const HOSPITAL_ID = process.env.EXPO_PUBLIC_HOSPITAL_ID ?? '2';
+// shortcut: 로그인이 없어 병원·직원 ID를 환경변수로 고정 (구급대원 ID와 같은 방식), 로그인이 생기면 그 값으로
+// 기본값은 시드의 병원 1(sim:1)과 그 병원 직원 1 — 도착 기록은 직원이 그 병원 소속이어야 저장된다
+export const HOSPITAL_ID = process.env.EXPO_PUBLIC_HOSPITAL_ID ?? '1';
+const STAFF_ID = process.env.EXPO_PUBLIC_HOSPITAL_STAFF_ID ?? '1';
 
 export type HospitalResponse = 'ACCEPTED' | 'DOCTOR_CHECKING' | 'REJECTED';
 
@@ -33,6 +35,10 @@ export interface HospitalRequest {
   spokenScript: string | null;
   acceptor: string | null;
   parallelCount: number | null;
+  // TOSS 28: 최근 GPS 기준 도착 예정 시각·남은 거리, 수락 시각 (없으면 calledAt + etaMin, distanceKm로 대신)
+  arrivalAt?: string | null;
+  remainingKm?: number | null;
+  respondedAt?: string | null;
   policy: { mode: string; initial: number; intervalSec: number | null; step: number | null } | null;
 }
 
@@ -73,6 +79,65 @@ export const respond = (callId: number, result: HospitalResponse, acceptor: stri
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ result, acceptor }),
   });
+
+// 도착 후 기록 (목업 2쪽). 기존 server API: 도착 시 KTAS는 필수, 항목별 실제 값은 actualCondition에 JSON으로
+export const saveArrival = (dispatchId: number, body: { actualKtasLevel: number; actualCondition: string; mismatch: boolean; note: string }) =>
+  call<void>(`/api/dispatches/${dispatchId}/arrival`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Hospital-Staff-Id': STAFF_ID },
+    body: JSON.stringify(body),
+  });
+
+export type ArrivalItem = 'consciousness' | 'bloodPressure' | 'spo2';
+
+// 의식 단계 (AVPU): 숫자가 클수록 나쁨. 도착 시 실제 값은 이 버튼 중 하나로 받는다
+export const CONSCIOUSNESS = ['명료', '언어반응', '통증반응', '무반응'] as const;
+const consciousnessRank = (v: string) => {
+  if (/무반응|unresponsive/i.test(v)) return 3;
+  if (/통증/.test(v)) return 2;
+  if (/언어|목소리/.test(v)) return 1;
+  if (/^명료/.test(v) && !/않|아님|저하/.test(v)) return 0;
+  return null; // 모르는 표현
+};
+
+export const BAD_FORMAT = '형식 확인';
+
+// 구급대 전달 값과 도착 시 실제 값 비교 → '일치' | '차이 있음' | '차이 있음 · 악화' | BAD_FORMAT | null(아직 안 적음)
+// 악화: 의식 단계가 나빠짐, 수축기·이완기 중 하나라도 낮아짐, SpO₂가 낮아짐 (목업: 90/60 → 80/50 은 악화)
+export function compareArrival(item: ArrivalItem, sent: unknown, actual: string): string | null {
+  const a = actual.trim();
+  if (!a) return null;
+  const s = sent == null ? '' : String(sent).trim();
+  if (item === 'consciousness') {
+    const ra = consciousnessRank(a);
+    const rs = consciousnessRank(s);
+    if (ra == null) return BAD_FORMAT;
+    if (rs == null) return '차이 있음'; // 전달 값이 없거나 모르는 표현: 악화 판단 못 함
+    return ra === rs ? '일치' : ra > rs ? '차이 있음 · 악화' : '차이 있음';
+  }
+  if (item === 'bloodPressure') {
+    const bp = (v: string) => {
+      const m = /^(\d{2,3})\s*\/\s*(\d{2,3})$/.exec(v);
+      return m ? [Number(m[1]), Number(m[2])] : null;
+    };
+    const ba = bp(a);
+    const bs = bp(s);
+    if (!ba) return BAD_FORMAT;
+    if (!bs) return '차이 있음';
+    if (ba[0] === bs[0] && ba[1] === bs[1]) return '일치';
+    return ba[0] < bs[0] || ba[1] < bs[1] ? '차이 있음 · 악화' : '차이 있음';
+  }
+  const pct = (v: string) => {
+    const m = /^(\d{1,3}(?:\.\d+)?)\s*%?$/.exec(v);
+    const n = m ? Number(m[1]) : NaN;
+    return n >= 0 && n <= 100 ? n : null;
+  };
+  const pa = pct(a);
+  const ps = pct(s);
+  if (pa == null) return BAD_FORMAT;
+  if (ps == null) return '차이 있음';
+  return pa === ps ? '일치' : pa < ps ? '차이 있음 · 악화' : '차이 있음';
+}
 
 // 시연용 예시 데이터 (server API가 생기기 전, 또는 server가 없을 때). 가짜 환자만.
 const ago = (sec: number) => new Date(Date.now() - sec * 1000).toISOString();
