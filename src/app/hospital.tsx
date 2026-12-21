@@ -17,35 +17,11 @@ import {
   respond,
   saveArrival,
 } from '@/lib/hospital';
+import { ageSex, arrivalMs, BG, prepList, CATEGORY, hhmm, KTAS_NAME, ktasLabel, mmss, NAVY, RED, SUB, title, urgent } from '@/lib/hospital-format';
 import { news2 } from '@/lib/news2';
 
-const NAVY = '#1F2A44';
-const RED = '#C62828';
-const BG = '#F3F4F6';
-const SUB = '#6B7280';
-const KTAS_NAME: Record<number, string> = { 1: '소생', 2: '긴급', 3: '응급', 4: '준응급', 5: '비응급' };
-// server EmergencyCategory 코드 → 화면 이름, 필요 진료 (4대 응급 상황, AI CLAUDE.md 6절)
-const CATEGORY: Record<string, { name: string; need: string | null }> = {
-  CARDIAC_ARREST: { name: '심정지', need: '소생술 · 소생실' },
-  SEVERE_TRAUMA: { name: '중증외상', need: '외상 수술' },
-  MI: { name: '급성심근경색', need: '심혈관 중재시술' },
-  STROKE: { name: '뇌졸중', need: '뇌졸중 치료 (혈전 제거)' },
-  OTHER: { name: '기타', need: null },
-};
 const DONE = new Set(['ACCEPTED', 'SELECTED']);
 const HOSPITAL_NAME = process.env.EXPO_PUBLIC_HOSPITAL_NAME ?? '응급의료센터';
-
-const mmss = (sec: number) =>
-  Number.isFinite(sec) ? `${Math.floor(Math.max(0, sec) / 60)}:${String(Math.floor(Math.max(0, sec) % 60)).padStart(2, '0')}` : '-';
-const hhmm = (iso: string) => (Number.isFinite(Date.parse(iso)) ? new Date(iso).toTimeString().slice(0, 5) : '-');
-const ageSex = (p: HospitalRequest['patient'], long = false) =>
-  [p.age != null ? `${Math.floor(p.age / 10) * 10}대` : null, p.sex === 'M' ? (long ? '남성' : '남') : p.sex === 'F' ? (long ? '여성' : '여') : null]
-    .filter(Boolean)
-    .join(' ');
-const title = (r: HospitalRequest) =>
-  r.category && r.category !== 'OTHER' && CATEGORY[r.category] ? `${CATEGORY[r.category].name} 의심` : r.patient.chiefComplaint ?? '응급환자';
-const ktasLabel = (r: HospitalRequest) => (r.ktasLevel ? `KTAS ${r.ktasLevel} · ${KTAS_NAME[r.ktasLevel]}` : 'KTAS 미입력');
-const urgent = (r: HospitalRequest) => (r.ktasLevel ?? 9) <= 2;
 
 function statusText(r: HospitalRequest, now: number) {
   if (r.status === 'SELECTED') return '수용 확정';
@@ -412,13 +388,6 @@ function Detail({ r, now }: { r: HospitalRequest; now: number }) {
 }
 
 // 도착 전 준비 (목업 2쪽): 4대 응급 상황별로 미리 띄워 주는 항목. 화면에서만 체크 (저장 안 함)
-const PREP: Record<string, string[]> = {
-  MI: ['심장내과 당직의 호출', '심도자실(시술실) 대기 요청', '12유도 심전도 · 제세동기 준비', '소생실 병상 배정'],
-  STROKE: ['신경과 당직의 호출', '뇌 CT·MRI 대기 요청', '혈전용해제 준비', '병상 배정'],
-  SEVERE_TRAUMA: ['외상외과 당직의 호출', '수술실 대기 요청', '수혈 준비', '소생실 병상 배정'],
-  CARDIAC_ARREST: ['소생팀 호출', '제세동기 · 기도삽관 준비', '소생실 병상 배정'],
-};
-const PREP_DEFAULT = ['담당 진료과 당직의 호출', '병상 배정'];
 const ARRIVAL_ROWS: { key: ArrivalItem; label: string }[] = [
   { key: 'consciousness', label: '의식' },
   { key: 'bloodPressure', label: '혈압' },
@@ -442,13 +411,12 @@ function Confirmed({ r, now, isMock }: { r: HospitalRequest; now: number; isMock
     spo2: v.spo2 != null ? `${v.spo2}%` : null,
   }));
   const [sentKtas] = useState(r.ktasLevel);
-  // shortcut: server가 최근 GPS 기준 도착 시각(arrivalAt)을 주기 전에는 요청 시각 + 도착 예정 분으로 (TOSS 28)
-  const arrivalMs = r.arrivalAt ? Date.parse(r.arrivalAt) : r.etaMin != null ? Date.parse(r.calledAt) + r.etaMin * 60_000 : NaN;
+  const arrival = arrivalMs(r);
   const km = r.remainingKm ?? r.distanceKm;
-  const prep = (r.category && PREP[r.category]) || PREP_DEFAULT;
+  const prep = prepList(r);
   const diffs = ARRIVAL_ROWS.map((row) => ({ ...row, result: compareArrival(row.key, sent[row.key], actual[row.key]) }));
   const filled = diffs.every((d) => d.result != null && d.result !== BAD_FORMAT) && ktas != null;
-  const left = (arrivalMs - now) / 1000;
+  const left = (arrival - now) / 1000;
   const countdown = !Number.isFinite(left) ? '미정' : mmss(left);
 
   const save = async () => {

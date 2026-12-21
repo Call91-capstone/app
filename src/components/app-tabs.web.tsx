@@ -30,6 +30,7 @@ export default function AppTabs() {
           </TabTrigger>
           {/* 병원 대시보드: 탭 버튼 없이 주소(/hospital)로만 연다 */}
           <TabTrigger name="hospital" href="/hospital" />
+          <TabTrigger name="doctor" href="/doctor" />
         </CustomTabList>
       </TabList>
     </Tabs>
@@ -57,7 +58,7 @@ export function CustomTabList(props: TabListProps) {
 
   // 병원 대시보드는 자체 헤더가 있어 위에 뜨는 탭 바를 숨긴다 (트리거는 남겨야 주소로 열림)
   return (
-    <View {...props} style={[styles.tabListContainer, pathname.startsWith('/hospital') && { display: 'none' }]}>
+    <View {...props} style={[styles.tabListContainer, (pathname.startsWith('/hospital') || pathname.startsWith('/doctor')) && { display: 'none' }]}>
       <ThemedView type="backgroundElement" style={styles.innerContainer}>
         <ThemedText type="smallBold" style={styles.brandText}>
           Expo Starter

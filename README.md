@@ -23,7 +23,7 @@ app (Expo) ↔ server (Spring, 8080) ↔ AI (Python, 8000) ↔ 병원(팀원 폰
 ```bash
 EXPO_PUBLIC_API_URL=http://localhost:8080 EXPO_PUBLIC_HOSPITAL_ID=2 EXPO_PUBLIC_HOSPITAL_NAME="○○병원 응급의료센터" npx expo start --web
 ```
-브라우저에서 `http://localhost:8081/hospital`. 구급대가 이 병원을 고르면(수용 확정) **수용 확정 화면 →**으로 목업 2쪽(도착까지 남은 시간, 도착 전 준비, 도착 후 기록 비교·저장)을 연다. 헤더 **오늘 기록**은 목업 4쪽(받은 요청·수용률·평균 회신 시간·결과 막대·최근 7건, 수용률 분모는 수락+거절+무응답). 도착 기록은 출동마다 한 번, 직원 ID는 `EXPO_PUBLIC_HOSPITAL_STAFF_ID`(기본 1, 그 병원 소속이어야 저장됨). server에 병원 API(Backend TOSS 26절)가 없으면 **시연용 예시 데이터**(주황 표시)로 뜨고, 실제 데이터를 받은 뒤 끊기면 예시로 바꾸지 않고 "연결 끊김"을 띄운다.
+브라우저에서 `http://localhost:8081/hospital`. 구급대가 이 병원을 고르면(수용 확정) **수용 확정 화면 →**으로 목업 2쪽(도착까지 남은 시간, 도착 전 준비, 도착 후 기록 비교·저장)을 연다. 담당의 폰 화면은 `/doctor?t=링크토큰` (목업 6~8쪽: 환자 요약 → 성함 입력 → 수용 가능/불가, 토큰 없이 열면 시연용 예시, Backend API는 TOSS 30). 헤더 **오늘 기록**은 목업 4쪽(받은 요청·수용률·평균 회신 시간·결과 막대·최근 7건, 수용률 분모는 수락+거절+무응답). 도착 기록은 출동마다 한 번, 직원 ID는 `EXPO_PUBLIC_HOSPITAL_STAFF_ID`(기본 1, 그 병원 소속이어야 저장됨). server에 병원 API(Backend TOSS 26절)가 없으면 **시연용 예시 데이터**(주황 표시)로 뜨고, 실제 데이터를 받은 뒤 끊기면 예시로 바꾸지 않고 "연결 끊김"을 띄운다.
 
 ## 폴더
 

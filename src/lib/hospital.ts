@@ -68,14 +68,14 @@ const parseVitals = (v: unknown): Record<string, any> => {
 };
 
 // server 한 줄을 화면 모양으로: 음성 분석 전이면 patient가 null, vitalSigns는 JSON 문자열
+const normalize = (r: any): HospitalRequest => ({
+  ...r,
+  patient: r.patient ? { ...EMPTY_PATIENT, ...r.patient, vitalSigns: parseVitals(r.patient.vitalSigns) } : EMPTY_PATIENT,
+});
+
 // active=false: 연락이 간 모든 요청 (오늘의 수용 기록용)
 export const getRequests = async (active = true) =>
-  (await call<any[]>(`/api/hospitals/${HOSPITAL_ID}/requests?active=${active}`)).map(
-    (r): HospitalRequest => ({
-      ...r,
-      patient: r.patient ? { ...EMPTY_PATIENT, ...r.patient, vitalSigns: parseVitals(r.patient.vitalSigns) } : EMPTY_PATIENT,
-    })
-  );
+  (await call<any[]>(`/api/hospitals/${HOSPITAL_ID}/requests?active=${active}`)).map(normalize);
 
 export const respond = (callId: number, result: HospitalResponse, acceptor: string | null) =>
   call<void>(`/api/hospitals/${HOSPITAL_ID}/calls/${callId}/response`, {
@@ -182,6 +182,36 @@ export function summarizeDay(rows: HospitalRequest[], day: Date) {
     recent: today.slice(0, 7),
   };
 }
+
+// 담당의 확인 링크 (목업 6~8쪽, TOSS 22·30): 간호사가 보낸 링크를 담당의가 폰으로 열어 수용 가능/불가를 누른다
+export type DoctorDecision = 'ACCEPTED' | 'REJECTED';
+export interface DoctorLink {
+  request: HospitalRequest;
+  requestedBy: string | null; // 보낸 간호사 (근무자 이름)
+  requestedAt: string;
+  expiresAt: string; // 회신 제한
+  decided: { decision: DoctorDecision; name: string; at: string } | null; // 이미 누른 링크면 결과
+}
+
+export const getDoctorLink = async (token: string): Promise<DoctorLink> => {
+  const d = await call<any>(`/api/links/${encodeURIComponent(token)}`);
+  return { ...d, request: normalize(d.request) };
+};
+
+export const decideDoctorLink = (token: string, decision: DoctorDecision, name: string) =>
+  call<void>(`/api/links/${encodeURIComponent(token)}/decision`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ decision, name }),
+  });
+
+export const mockDoctorLink = (): DoctorLink => ({
+  request: mockRequests()[0],
+  requestedBy: '응급실 간호사',
+  requestedAt: new Date(Date.now() - 18_000).toISOString(),
+  expiresAt: new Date(Date.now() + 102_000).toISOString(),
+  decided: null,
+});
 
 // 시연용 예시 데이터 (server API가 생기기 전, 또는 server가 없을 때). 가짜 환자만.
 const ago = (sec: number) => new Date(Date.now() - sec * 1000).toISOString();
