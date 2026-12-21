@@ -12,82 +12,67 @@ import {
   Modal,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import * as Haptics from 'expo-haptics';
 import * as Location from 'expo-location';
-import { useAudioRecorder, AudioModule, RecordingPresets } from 'expo-audio';
+import {
+  useAudioRecorder,
+  useAudioRecorderState,
+  AudioModule,
+  RecordingPresets,
+  setAudioModeAsync,
+} from 'expo-audio';
 import { BottomTabInset } from '@/constants/theme';
+import * as api from '@/lib/api';
+import { news2, RISK_COLOR, RISK_LABEL, SCORE_COLOR, type News2Result } from '@/lib/news2';
 
 type Step = 1 | 2 | 3 | 3.5 | 4;
-type CallStatus = '발신 중' | '대기' | '수락' | '거절';
+type CallStatus = '대기' | '발신 중' | '의사 확인 중' | '수락 확인 중' | '수락' | '거절';
 
 interface ClassificationResult {
   condition: string;
   requiredFacilities: string[];
   transcript: string;
-  urgencyLabel: string;
+  risk: News2Result;
 }
 
 interface HospitalCall {
   id: string;
+  callId: number;
   name: string;
-  phone: string;
-  lat: number;
-  lng: number;
   distance: number;
   etaMin: number;
   status: CallStatus;
+  acceptor: string | null;
 }
 
-const JINJU_HOSPITALS = [
-  {
-    id: 'h1',
-    name: '경상국립대학교병원',
-    phone: '055-750-8000',
-    lat: 35.1763,
-    lng: 128.0958,
-  },
-  {
-    id: 'h2',
-    name: '진주고려병원',
-    phone: '055-751-2500',
-    lat: 35.1782,
-    lng: 128.0921,
-  },
-  {
-    id: 'h3',
-    name: '제일병원 응급실',
-    phone: '055-750-7000',
-    lat: 35.1846,
-    lng: 128.0825,
-  },
-  {
-    id: 'h4',
-    name: '한일병원 응급실',
-    phone: '055-750-1119',
-    lat: 35.1815,
-    lng: 128.1189,
-  },
-  {
-    id: 'h5',
-    name: '진주복음병원 응급실',
-    phone: '055-740-5000',
-    lat: 35.1972,
-    lng: 128.0681,
-  },
+const STATUS_LABEL: Record<api.ServerCallStatus, CallStatus> = {
+  QUEUED: '대기',
+  DIALING: '발신 중',
+  DOCTOR_CHECKING: '의사 확인 중',
+  CONFIRMING: '수락 확인 중', // 간호사가 수락 같은 말을 해서 AI가 "네/아니요"로 다시 묻는 중
+  ACCEPTED: '수락',
+  SELECTED: '수락',
+  REJECTED: '거절',
+  NO_ANSWER: '거절',
+  CANCELLED: '거절',
+};
+
+// KTAS 단계 이름. 12/15 교수님 피드백: AI가 매기지 않고 구급대원이 직접 고른다
+const KTAS_LEVELS = [
+  { level: 1, name: '소생' },
+  { level: 2, name: '긴급' },
+  { level: 3, name: '응급' },
+  { level: 4, name: '준응급' },
+  { level: 5, name: '비응급' },
 ];
 
-function getDistanceKm(lat1: number, lon1: number, lat2: number, lon2: number): number {
-  const R = 6371;
-  const dLat = ((lat2 - lat1) * Math.PI) / 180;
-  const dLon = ((lon2 - lon1) * Math.PI) / 180;
-  const a =
-    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
-    Math.cos((lat1 * Math.PI) / 180) *
-      Math.cos((lat2 * Math.PI) / 180) *
-      Math.sin(dLon / 2) *
-      Math.sin(dLon / 2);
-  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-  return Math.max(0.5, Math.round(R * c * 1.3 * 10) / 10);
-}
+const toResult = (v: api.VoiceResult): ClassificationResult => ({
+  condition: v.items.emergencyType ?? v.items.chiefComplaint ?? '기타',
+  // 서버가 필요 시설을 주지 않아, 그 자리에 AI가 되묻는 질문을 보여 준다
+  requiredFacilities: v.questions ?? [],
+  transcript: v.transcript ? `“${v.transcript}”` : '',
+  risk: news2(v.items),
+});
 
 export default function HomeScreen() {
   const [step, setStep] = useState<Step>(1);
@@ -98,8 +83,16 @@ export default function HomeScreen() {
     lng: 128.1076,
   });
 
-  const audioRecorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
+  const audioRecorder = useAudioRecorder({ ...RecordingPresets.HIGH_QUALITY, isMeteringEnabled: true });
+  // 녹음 중 목소리 크기(0~1)를 0.1초마다 받아 막대에 보여 준다: 말해도 막대가 안 움직이면 마이크가 소리를 못 듣는 것
+  const recorderState = useAudioRecorderState(audioRecorder, 100);
+  const [levels, setLevels] = useState<number[]>(() => Array(20).fill(0));
   const [isRecording, setIsRecording] = useState(false);
+  const [isAnalyzing, setIsAnalyzing] = useState(false);
+  const dispatchIdRef = useRef<number | null>(null);
+  const voiceRef = useRef<api.VoiceResult | null>(null);
+  const [ktas, setKtas] = useState<number | null>(null); // 화면 표시용. 호출에 쓰는 값은 voiceRef.current.ktasLevel
+  const callsStartedForRef = useRef<number | null>(null); // 같은 출동에 호출 시작을 두 번 보내지 않게
   const [aiResult, setAiResult] = useState<ClassificationResult | null>(null);
 
   const [callSeconds, setCallSeconds] = useState(0);
@@ -140,7 +133,15 @@ export default function HomeScreen() {
         callSlideAnim.setValue(x);
       },
       onPanResponderRelease: (_, g) => {
-        if (maxCallSlideRef.current > 0 && g.dx >= maxCallSlideRef.current * 0.75) {
+        const reached = maxCallSlideRef.current > 0 && g.dx >= maxCallSlideRef.current * 0.75;
+        if (reached && voiceRef.current?.ktasLevel == null) {
+          // KTAS를 고르기 전에는 호출하지 않는다 (서버도 KTAS 없으면 호출을 거부)
+          Animated.spring(callSlideAnim, { toValue: 0, useNativeDriver: false }).start();
+          Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
+          Alert.alert('KTAS를 먼저 고르세요', '위의 KTAS 1~5 중 하나를 눌러 주세요.');
+          return;
+        }
+        if (reached) {
           Animated.timing(callSlideAnim, {
             toValue: maxCallSlideRef.current,
             duration: 120,
@@ -219,6 +220,40 @@ export default function HomeScreen() {
     setPressingId(null);
   };
 
+  // 전체 호출 취소: 1.5초 꾹 누르면 버튼 배경이 왼쪽→오른쪽 빨간색으로 채워지고, 다 차면 취소
+  const [isCancelling, setIsCancelling] = useState(false);
+  const cancelHoldAnim = useRef(new Animated.Value(0)).current;
+
+  const handleCancelHoldStart = () => {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+    setIsCancelling(true);
+    cancelHoldAnim.setValue(0);
+    Animated.timing(cancelHoldAnim, {
+      toValue: 1,
+      duration: 1500,
+      useNativeDriver: false,
+    }).start(async ({ finished }) => {
+      if (!finished) return;
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
+      try {
+        if (dispatchIdRef.current != null) await api.cancelAllCalls(dispatchIdRef.current);
+        Alert.alert('호출 취소', '전체 병원 호출이 취소되었습니다.');
+        resetAllToHome();
+      } catch (e) {
+        Alert.alert('호출 취소 실패', String(e));
+      } finally {
+        setIsCancelling(false);
+        cancelHoldAnim.setValue(0);
+      }
+    });
+  };
+
+  const handleCancelHoldEnd = () => {
+    cancelHoldAnim.stopAnimation();
+    cancelHoldAnim.setValue(0);
+    setIsCancelling(false);
+  };
+
   const [isEndingMission, setIsEndingMission] = useState(false);
   const missionHoldAnim = useRef(new Animated.Value(0)).current;
 
@@ -235,6 +270,8 @@ export default function HomeScreen() {
         setIsEndingMission(false);
         missionHoldAnim.setValue(0);
         setShowEndModal(false);
+        const id = dispatchIdRef.current;
+        if (id != null) api.closeDispatch(id).catch((e) => console.warn('출동 종료 기록 실패:', e));
         resetAllToHome();
       }
     });
@@ -263,6 +300,16 @@ export default function HomeScreen() {
   }, []);
 
   useEffect(() => {
+    if (!isRecording) {
+      setLevels(Array(20).fill(0));
+      return;
+    }
+    // metering은 dBFS(-160 조용 ~ 0 최대): -60dB 아래는 0, 0dB는 1
+    const level = Math.min(1, Math.max(0, ((recorderState.metering ?? -160) + 60) / 60));
+    setLevels((prev) => [...prev.slice(1), level]);
+  }, [isRecording, recorderState.metering, recorderState.durationMillis]);
+
+  useEffect(() => {
     if (isRecording) {
       Animated.loop(
         Animated.sequence([
@@ -276,55 +323,62 @@ export default function HomeScreen() {
     }
   }, [isRecording]);
 
+  // 2단계(호출 중)와 3단계(수락 병원 보기)에서는 늦게 수락하는 병원도 보이도록 계속 조회
+  const isCalling = step === 2 || step === 3;
   useEffect(() => {
-    if (step !== 2) return;
+    if (!isCalling) return;
 
-    setCallSeconds(0);
-    const calculatedList: HospitalCall[] = JINJU_HOSPITALS.map((h) => {
-      const dist = getDistanceKm(coords.lat, coords.lng, h.lat, h.lng);
-      const eta = Math.max(2, Math.round((dist / 45) * 60));
-      return {
-        ...h,
-        distance: dist,
-        etaMin: eta,
-        status: '발신 중',
-      };
-    });
+    const dispatchId = dispatchIdRef.current;
+    if (dispatchId == null || !voiceRef.current) return;
 
-    setHospitals(calculatedList);
+    const firstTime = callsStartedForRef.current !== dispatchId;
+    if (firstTime) {
+      setCallSeconds(0);
+      setHospitals([]);
+    }
+    let stopped = false;
+    const timer = setInterval(() => setCallSeconds((prev) => prev + 1), 1000);
 
-    const timer = setInterval(() => {
-      setCallSeconds((prev) => prev + 1);
-    }, 1000);
-
-    const t1 = setTimeout(() => {
-      setHospitals((prev) => prev.map((h) => (h.id === 'h3' ? { ...h, status: '거절' } : h)));
-    }, 1500);
-
-    const t2 = setTimeout(() => {
-      setHospitals((prev) => prev.map((h) => (h.id === 'h4' ? { ...h, status: '거절' } : h)));
-    }, 2200);
-
-    const t3 = setTimeout(() => {
-      setHospitals((prev) => prev.map((h) => (h.id === 'h1' ? { ...h, status: '수락' } : h)));
-    }, 3000);
-
-    const t4 = setTimeout(() => {
-      setHospitals((prev) =>
-        prev.map((h) =>
-          h.id === 'h2' ? { ...h, status: '수락' } : h.id === 'h5' ? { ...h, status: '거절' } : h
-        )
+    const refresh = async () => {
+      const calls = await api.getCalls(dispatchId);
+      if (stopped) return;
+      setHospitals(
+        calls.map((c) => ({
+          id: String(c.id),
+          callId: c.id,
+          name: c.hospitalName,
+          distance: Math.round((c.distanceKm ?? 0) * 10) / 10,
+          etaMin: c.etaMin ?? 0,
+          status: STATUS_LABEL[c.status] ?? '대기', // 서버에 새 상태가 생겨도 빈칸 대신 '대기'
+          acceptor: c.acceptor ?? null,
+        }))
       );
-    }, 4500);
+    };
+
+    let poll: ReturnType<typeof setInterval> | undefined;
+    (async () => {
+      try {
+        if (firstTime) {
+          await api.confirmPatient(dispatchId, voiceRef.current!.items, voiceRef.current!.ktasLevel!);
+          await api.startCalls(dispatchId);
+          callsStartedForRef.current = dispatchId;
+        }
+        if (stopped) return;
+        await refresh().catch((e) => console.warn('호출 상태 조회 실패:', e));
+        if (stopped) return;
+        poll = setInterval(() => refresh().catch((e) => console.warn('호출 상태 조회 실패:', e)), 2000);
+      } catch (e) {
+        console.error('병원 호출 시작 실패:', e);
+        Alert.alert('호출 실패', String(e));
+      }
+    })();
 
     return () => {
+      stopped = true;
       clearInterval(timer);
-      clearTimeout(t1);
-      clearTimeout(t2);
-      clearTimeout(t3);
-      clearTimeout(t4);
+      if (poll) clearInterval(poll);
     };
-  }, [step, coords]);
+  }, [isCalling]);
 
   useEffect(() => {
     if (step !== 3) return;
@@ -337,15 +391,33 @@ export default function HomeScreen() {
 
   useEffect(() => {
     if (step !== 3.5) return;
-    const t = setTimeout(() => {
+    let t: ReturnType<typeof setTimeout> | undefined;
+    let cancelled = false;
+    (async () => {
+      try {
+        if (dispatchIdRef.current != null && selectedHospital) {
+          await api.selectHospital(dispatchIdRef.current, selectedHospital.callId);
+        }
+      } catch (e) {
+        console.error('병원 선택 실패:', e);
+        Alert.alert('병원 선택 실패', String(e));
+        if (!cancelled) setStep(3);
+        return;
+      }
+      if (cancelled) return;
+      t = setTimeout(() => {
       if (selectedHospital) {
         const sec = selectedHospital.etaMin * 60;
         setTotalEtaSec(sec);
         setArrivalSec(sec);
       }
       setStep(4);
-    }, 2000);
-    return () => clearTimeout(t);
+      }, 2000);
+    })();
+    return () => {
+      cancelled = true;
+      if (t) clearTimeout(t);
+    };
   }, [step]);
 
   useEffect(() => {
@@ -395,20 +467,31 @@ export default function HomeScreen() {
           Alert.alert('권한 필요', '설정에서 마이크 권한을 허용해 주세요.');
           return;
         }
+        // iOS는 녹음 모드를 켜야 녹음할 수 있다 (무음 모드에서도 녹음)
+        await setAudioModeAsync({ allowsRecording: true, playsInSilentMode: true });
         await audioRecorder.prepareToRecordAsync();
         audioRecorder.record();
         setIsRecording(true);
       } else {
         setIsRecording(false);
         await audioRecorder.stop();
-        console.log('실제 녹음 완료(.m4a):', audioRecorder.uri);
-
-        setAiResult({
-          urgencyLabel: '긴급 · AI 분류',
-          condition: '중독 · 약물',
-          requiredFacilities: ['해독 처치', '중환자실(ICU)'],
-          transcript: '“30대 남성, 약물 과다복용 의심. 의식 저하, 호흡 얕음.”',
-        });
+        const uri = audioRecorder.uri;
+        if (!uri) throw new Error('녹음 파일이 없습니다');
+        setIsAnalyzing(true);
+        try {
+          if (dispatchIdRef.current == null) {
+            dispatchIdRef.current = await api.createDispatch(coords.lat, coords.lng);
+          }
+          const v = await api.uploadVoice(dispatchIdRef.current, uri);
+          voiceRef.current = v;
+          setKtas(v.ktasLevel);
+          setAiResult(toResult(v));
+        } catch (e) {
+          console.error('음성 분석 실패:', e);
+          Alert.alert('음성 분석 실패', '서버 연결이나 녹음을 확인하고 다시 말해 주세요.\n' + String(e));
+        } finally {
+          setIsAnalyzing(false);
+        }
       }
     } catch (e) {
       console.error('마이크 오류:', e);
@@ -417,6 +500,9 @@ export default function HomeScreen() {
   };
 
   const resetAllToHome = () => {
+    dispatchIdRef.current = null;
+    voiceRef.current = null;
+    setKtas(null);
     setIsRecording(false);
     setAiResult(null);
     setSelectedHospital(null);
@@ -480,6 +566,7 @@ export default function HomeScreen() {
                     { backgroundColor: isRecording ? '#E11D48' : '#56B4F9' },
                   ]}
                   onPress={handleMicToggle}
+                  disabled={isAnalyzing}
                 >
                   <Text style={styles.bigMicEmoji}>{isRecording ? '⏹' : '🎙️'}</Text>
                   <Text
@@ -501,6 +588,7 @@ export default function HomeScreen() {
                   style={[
                     styles.dotWaveItem,
                     {
+                      height: 5 + levels[idx] * 40,
                       backgroundColor: isRecording
                         ? idx % 2 === 0
                           ? '#E11D48'
@@ -523,6 +611,8 @@ export default function HomeScreen() {
               <Text style={[styles.bottomSpeechText, { color: theme.subText }]}>
                 {isRecording
                   ? '🔴 음성 인식 중... 말씀 후 버튼을 다시 누르세요'
+                  : isAnalyzing
+                  ? '⏳ AI가 분석하고 있습니다...'
                   : '말씀하시면 여기에 글자로 나옵니다'}
               </Text>
             </View>
@@ -530,38 +620,135 @@ export default function HomeScreen() {
         ) : (
           <View style={styles.resultWrapper}>
             <View style={[styles.aiResultCard, { backgroundColor: theme.card }]}>
-              <View>
-                <Text style={styles.urgencyBadgeText}>◆ {aiResult.urgencyLabel}</Text>
-                <Text style={[styles.conditionHugeText, { color: theme.text }]}>
-                  {aiResult.condition}
-                </Text>
+              {/* 12/15 화면 정리: 내용이 많아도 카드 안에서만 스크롤 (아래 버튼과 겹치지 않게) */}
+              <ScrollView contentContainerStyle={{ paddingBottom: 4 }} showsVerticalScrollIndicator={false}>
+                <Text style={[styles.conditionHugeText, { color: theme.text }]}>{aiResult.condition}</Text>
 
-                <Text style={[styles.facilityHeading, { color: theme.subText }]}>필요 시설</Text>
-                <View style={styles.facilityChipRow}>
-                  {aiResult.requiredFacilities.map((fac) => (
-                    <View
-                      key={fac}
-                      style={[
-                        styles.facilityChip,
-                        { backgroundColor: theme.cardElevated, borderColor: theme.border },
-                      ]}
-                    >
-                      <Text style={[styles.facilityChipText, { color: theme.text }]}>{fac}</Text>
-                    </View>
-                  ))}
+                <Text style={[styles.facilityHeading, { color: theme.subText }]}>KTAS 선택 (필수)</Text>
+                <View style={[styles.facilityChipRow, { marginBottom: 18 }]} accessibilityRole="radiogroup">
+                  {KTAS_LEVELS.map(({ level, name }) => {
+                    const selected = ktas === level;
+                    return (
+                      <TouchableOpacity
+                        key={level}
+                        accessibilityRole="radio"
+                        accessibilityState={{ selected }}
+                        accessibilityLabel={`KTAS ${level} ${name}`}
+                        onPress={() => {
+                          if (voiceRef.current) voiceRef.current.ktasLevel = level;
+                          setKtas(level);
+                          Haptics.selectionAsync();
+                        }}
+                        style={[
+                          styles.ktasChip,
+                          selected
+                            ? { backgroundColor: '#EAB308', borderColor: '#EAB308' }
+                            : { backgroundColor: theme.cardElevated, borderColor: theme.border },
+                        ]}
+                      >
+                        <Text style={[styles.ktasChipNum, { color: selected ? '#111827' : theme.text }]}>
+                          {level}
+                        </Text>
+                        <Text style={[styles.ktasChipName, { color: selected ? '#111827' : theme.subText }]}>
+                          {name}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
                 </View>
-              </View>
 
-              <View
-                style={[
-                  styles.transcriptDividerSection,
-                  { borderTopColor: isNightMode ? '#22252A' : '#E5E7EB' },
-                ]}
-              >
-                <Text style={[styles.confirmedTranscript, { color: theme.text }]}>
-                  {aiResult.transcript}
-                </Text>
-              </View>
+                {/* 위험도: NEWS2 점수표 (AI 판단 아님). 측정한 항목만 칸으로, 빠진 항목은 한 줄로 */}
+                <View style={styles.riskRow}>
+                  <View style={[styles.riskDot, { backgroundColor: RISK_COLOR[aiResult.risk.risk] }]} />
+                  <Text style={[styles.riskText, { color: theme.text }]}>
+                    위험도{' '}
+                    <Text style={{ color: RISK_COLOR[aiResult.risk.risk] }}>
+                      {RISK_LABEL[aiResult.risk.risk]}
+                      {aiResult.risk.complete ? '' : ' 이상'}
+                    </Text>
+                  </Text>
+                  <Text style={[styles.riskSub, { color: theme.subText }]}>
+                    NEWS2 {aiResult.risk.complete ? '' : '최소 '}
+                    {aiResult.risk.sum}점
+                  </Text>
+                </View>
+                <View style={[styles.facilityChipRow, { marginBottom: 6 }]}>
+                  {aiResult.risk.params
+                    .filter((p) => p.score != null || p.key === 'oxygen')
+                    .map((p) => (
+                      <TouchableOpacity
+                        key={p.key}
+                        // 산소 투여는 말로 잘 안 하므로 대원이 눌러서 정한다. 다른 칸은 표시만
+                        disabled={p.key !== 'oxygen'}
+                        onPress={() => {
+                          const items = voiceRef.current?.items;
+                          if (!items) return;
+                          items.oxygen = items.oxygen !== true; // 모름 → 투여 → 없음 → 투여 …
+                          setAiResult({ ...aiResult, risk: news2(items) });
+                          Haptics.selectionAsync();
+                        }}
+                        accessibilityRole={p.key === 'oxygen' ? 'button' : undefined}
+                        accessibilityHint={p.key === 'oxygen' ? '눌러서 산소 투여 여부를 바꿉니다' : undefined}
+                        accessibilityLabel={`${p.label} ${p.value ?? '모름'}${p.score != null ? `, ${p.score}점` : ''}`}
+                        style={[
+                          styles.vitalChip,
+                          {
+                            backgroundColor: theme.cardElevated,
+                            borderColor: p.score == null ? theme.border : SCORE_COLOR[p.score],
+                          },
+                        ]}
+                      >
+                        <Text style={[styles.vitalChipLabel, { color: theme.subText }]}>
+                          {p.label}
+                          {p.score != null ? ` ${p.score}점` : ''}
+                        </Text>
+                        <Text
+                          style={[
+                            styles.vitalChipValue,
+                            { color: p.score == null ? theme.subText : SCORE_COLOR[p.score] },
+                          ]}
+                        >
+                          {p.value ?? '눌러 입력'}
+                        </Text>
+                      </TouchableOpacity>
+                    ))}
+                </View>
+                {aiResult.risk.measured < 7 && (
+                  <Text style={[styles.missingText, { color: theme.subText }]}>
+                    미측정:{' '}
+                    {aiResult.risk.params
+                      .filter((p) => p.score == null && p.key !== 'oxygen')
+                      .map((p) => p.label)
+                      .join(' · ')}
+                  </Text>
+                )}
+
+                {aiResult.requiredFacilities.length > 0 && (
+                  <>
+                    <Text style={[styles.facilityHeading, { color: theme.subText, marginTop: 14 }]}>
+                      더 말해 주면 좋은 것
+                    </Text>
+                    {aiResult.requiredFacilities.map((q) => (
+                      <Text key={q} style={[styles.askText, { color: theme.text }]}>
+                        · {q}
+                      </Text>
+                    ))}
+                  </>
+                )}
+
+                {aiResult.transcript ? (
+                  <View
+                    style={[
+                      styles.transcriptDividerSection,
+                      { borderTopColor: isNightMode ? '#22252A' : '#E5E7EB' },
+                    ]}
+                  >
+                    <Text style={[styles.confirmedTranscript, { color: theme.subText }]}>
+                      {aiResult.transcript}
+                    </Text>
+                  </View>
+                ) : null}
+              </ScrollView>
             </View>
 
             <TouchableOpacity
@@ -602,7 +789,7 @@ export default function HomeScreen() {
 
   if (step === 2) {
     const acceptedList = hospitals.filter((h) => h.status === '수락');
-    const waitingList = hospitals.filter((h) => h.status === '발신 중' || h.status === '대기');
+    const waitingList = hospitals.filter((h) => h.status !== '수락' && h.status !== '거절');
     const rejectedList = hospitals.filter((h) => h.status === '거절');
 
     const sortedHospitals = [...acceptedList, ...waitingList, ...rejectedList];
@@ -695,7 +882,7 @@ export default function HomeScreen() {
                       },
                     ]}
                   >
-                    {isAccepted ? '수락' : isRejected ? '거절' : '대기'}
+                    {h.status}
                   </Text>
                 </View>
               </View>
@@ -724,15 +911,21 @@ export default function HomeScreen() {
         </TouchableOpacity>
 
         <TouchableOpacity
-          style={[styles.step2CancelBtn, { borderColor: theme.border }]}
-          delayLongPress={1500}
-          onLongPress={() => {
-            Alert.alert('호출 취소', '전체 병원 호출이 취소되었습니다.');
-            setStep(1);
-          }}
+          activeOpacity={0.9}
+          style={[styles.step2CancelBtn, { borderColor: isCancelling ? '#E11D48' : theme.border }]}
+          onPressIn={handleCancelHoldStart}
+          onPressOut={handleCancelHoldEnd}
         >
-          <Text style={[styles.step2CancelText, { color: theme.text }]}>
-            전체 호출 취소 (길게 누르기)
+          {isCancelling && (
+            <Animated.View
+              style={[
+                styles.modalDangerFill,
+                { width: cancelHoldAnim.interpolate({ inputRange: [0, 1], outputRange: ['0%', '100%'] }) },
+              ]}
+            />
+          )}
+          <Text style={[styles.step2CancelText, { color: isCancelling ? '#FFFFFF' : theme.text }]}>
+            {isCancelling ? '취소 중... 끝까지 누르세요' : '전체 호출 취소 (1.5초 길게 누르기)'}
           </Text>
         </TouchableOpacity>
       </SafeAreaView>
@@ -808,6 +1001,14 @@ export default function HomeScreen() {
                     <Text style={[styles.firstHospitalName, { color: theme.text }]}>
                       {h.name}
                     </Text>
+                    {h.acceptor ? (
+                      <View style={styles.acceptorBox} accessibilityLabel={`수락자 ${h.acceptor}, 음성 인식 그대로`}>
+                        <Text style={styles.acceptorLabel}>수락자 · 들은 그대로</Text>
+                        <Text style={styles.acceptorText} numberOfLines={2}>
+                          {h.acceptor}
+                        </Text>
+                      </View>
+                    ) : null}
 
                     <View style={styles.firstEtaBlock}>
                       <Text style={[styles.firstEtaHuge, { color: theme.text }]}>
@@ -854,6 +1055,14 @@ export default function HomeScreen() {
                         {h.name}
                       </Text>
                     </View>
+                    {h.acceptor ? (
+                      <View style={styles.acceptorBox} accessibilityLabel={`수락자 ${h.acceptor}, 음성 인식 그대로`}>
+                        <Text style={styles.acceptorLabel}>수락자 · 들은 그대로</Text>
+                        <Text style={styles.acceptorText} numberOfLines={2}>
+                          {h.acceptor}
+                        </Text>
+                      </View>
+                    ) : null}
 
                     <View style={styles.secondBottomRow}>
                       <View style={{ flexDirection: 'row', alignItems: 'baseline' }}>
@@ -915,6 +1124,14 @@ export default function HomeScreen() {
             {selectedHospital.name}
           </Text>
           <Text style={styles.connectingSubTitle}>직통 연결 중</Text>
+          {selectedHospital.acceptor ? (
+            <View style={styles.acceptorBox} accessibilityLabel={`수락자 ${selectedHospital.acceptor}, 음성 인식 그대로`}>
+              <Text style={styles.acceptorLabel}>수락자 · 들은 그대로</Text>
+              <Text style={styles.acceptorText} numberOfLines={2}>
+                {selectedHospital.acceptor}
+              </Text>
+            </View>
+          ) : null}
           <Text style={[styles.connectingCancelInfo, { color: theme.subText }]}>
             ■ 나머지 {canceledCount}곳 호출 취소됨
           </Text>
@@ -1173,6 +1390,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     alignItems: 'center',
     gap: 6,
+    height: 46, // 막대가 커져도 아래 화면이 밀리지 않게
     marginVertical: 8,
   },
   dotWaveItem: { width: 5, height: 5, borderRadius: 2.5 },
@@ -1194,8 +1412,37 @@ const styles = StyleSheet.create({
     padding: 20,
     justifyContent: 'space-between',
   },
-  urgencyBadgeText: { color: '#FACC15', fontSize: 13, fontWeight: 'bold', marginBottom: 8 },
-  conditionHugeText: { fontSize: 40, fontWeight: '900', marginBottom: 18 },
+  ktasChip: {
+    flex: 1,
+    minHeight: 48,
+    borderWidth: 1,
+    borderRadius: 8,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  ktasChipNum: { fontSize: 18, fontWeight: '900' },
+  vitalChip: { borderWidth: 2, borderRadius: 8, paddingHorizontal: 8, paddingVertical: 4, minWidth: 64 },
+  vitalChipLabel: { fontSize: 11 },
+  acceptorBox: {
+    marginTop: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: '#22C55E',
+    backgroundColor: 'rgba(34,197,94,0.14)',
+  },
+  acceptorLabel: { color: '#22C55E', fontSize: 12, fontWeight: '600' },
+  acceptorText: { color: '#22C55E', fontSize: 18, fontWeight: 'bold', marginTop: 2 },
+  riskRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 10 },
+  riskDot: { width: 12, height: 12, borderRadius: 6 },
+  riskText: { fontSize: 18, fontWeight: 'bold' },
+  riskSub: { fontSize: 13 },
+  missingText: { fontSize: 12, marginTop: 2 },
+  askText: { fontSize: 15, lineHeight: 22 },
+  vitalChipValue: { fontSize: 15, fontWeight: 'bold' },
+  ktasChipName: { fontSize: 11, fontWeight: '600' },
+  conditionHugeText: { fontSize: 34, fontWeight: '900', marginBottom: 16 },
   facilityHeading: { fontSize: 13, marginBottom: 10 },
   facilityChipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   facilityChip: {
@@ -1205,7 +1452,7 @@ const styles = StyleSheet.create({
     paddingVertical: 10,
   },
   facilityChipText: { fontSize: 15, fontWeight: 'bold' },
-  transcriptDividerSection: { borderTopWidth: 1, paddingTop: 16 },
+  transcriptDividerSection: { borderTopWidth: 1, paddingTop: 14, marginTop: 16 },
   confirmedTranscript: { fontSize: 16, fontWeight: '600', lineHeight: 24 },
   reRecordBtn: {
     height: 64,
@@ -1297,8 +1544,9 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     justifyContent: 'center',
     alignItems: 'center',
+    overflow: 'hidden',
   },
-  step2CancelText: { fontSize: 15, fontWeight: 'bold' },
+  step2CancelText: { fontSize: 15, fontWeight: 'bold', zIndex: 1 },
 
   waitBanner: {
     flexDirection: 'row',
