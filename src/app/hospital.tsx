@@ -7,6 +7,9 @@ import {
   BAD_FORMAT,
   compareArrival,
   CONSCIOUSNESS,
+  dayResult,
+  mockHistory,
+  summarizeDay,
   getRequests,
   HospitalRequest,
   HospitalResponse,
@@ -66,6 +69,7 @@ export default function HospitalDashboard() {
   const [busy, setBusy] = useState(false);
   // server 진행 목록은 거절한 요청을 빼므로, 방금 내가 답한 요청이 사라지면 그 결과를 보여 준다
   const [openedId, setOpenedId] = useState<number | null>(null); // 수용 확정 화면(목업 2쪽)으로 연 요청
+  const [showRecord, setShowRecord] = useState(false); // 오늘의 수용 기록(목업 4쪽)
   const [lastAnswer, setLastAnswer] = useState<{ callId: number; result: HospitalResponse } | null>(null);
   const loading = useRef(false);
 
@@ -146,14 +150,24 @@ export default function HospitalDashboard() {
         <View style={s.row}>
           <Text style={s.logo}>119</Text>
           <View>
-            <Text style={s.headerTitle}>콜나인원 · 응급실 수신</Text>
+            <Text style={s.headerTitle}>콜나인원 · {showRecord ? '오늘의 수용 기록' : '응급실 수신'}</Text>
             <Text style={s.headerSub}>{HOSPITAL_NAME}</Text>
           </View>
         </View>
-        {opened ? (
-          <Pressable accessibilityRole="button" onPress={() => setOpenedId(null)} style={s.pill}>
+        {opened || showRecord ? (
+          <View style={[s.row, { gap: 8 }]}>
+          {/* 다른 화면에 있어도 새 수용 요청을 놓치지 않게 */}
+          {waiting > 0 && <Text style={[s.pill, s.pillRed]}>새 요청 {waiting}건</Text>}
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => {
+              setOpenedId(null);
+              setShowRecord(false);
+            }}
+            style={s.pill}>
             <Text style={[s.pillText, { fontWeight: '700' }]}>← 요청 목록</Text>
           </Pressable>
+          </View>
         ) : (
         <View style={[s.row, { gap: 8 }]}>
           <View style={[s.pill, s.row]}>
@@ -171,12 +185,16 @@ export default function HospitalDashboard() {
           <Text style={[s.pill, s.pillText, conn === 'lost' && { backgroundColor: RED }, isMock && { backgroundColor: '#B45309' }]}>
             {{ live: '● 실시간 연결', mock: '○ 시연용 예시 데이터', lost: '연결 끊김 · 다시 연결 중' }[conn]}
           </Text>
-          <Text style={[s.pill, s.pillWhite]} accessibilityState={{ disabled: true }}>오늘 기록</Text>
+          <Pressable accessibilityRole="button" onPress={() => setShowRecord(true)}>
+            <Text style={[s.pill, s.pillWhite]}>오늘 기록</Text>
+          </Pressable>
         </View>
         )}
       </View>
 
-      {opened ? (
+      {showRecord ? (
+        <TodayRecord key={String(isMock)} isMock={isMock} now={now} />
+      ) : opened ? (
         <Confirmed key={opened.callId} r={opened} now={now} isMock={isMock} />
       ) : sorted.length === 0 ? (
         <Text style={s.empty}>지금 들어온 수용 요청이 없어요.</Text>
@@ -619,6 +637,144 @@ function Confirmed({ r, now, isMock }: { r: HospitalRequest; now: number; isMock
   );
 }
 
+// 오늘의 수용 기록 (목업 4쪽). 연락이 간 모든 요청을 받아 오늘 것만 화면에서 집계
+// key={isMock}: 예시 ↔ 실서버가 바뀌면 새로 그려서 두 데이터가 섞이지 않게
+function TodayRecord({ isMock, now }: { isMock: boolean; now: number }) {
+  const [rows, setRows] = useState<HospitalRequest[] | null>(isMock ? mockHistory() : null);
+  const [error, setError] = useState<string | null>(null);
+  const day = new Date(now); // 1초마다 다시 그려져 자정이 지나면 날짜도 바뀜
+
+  useEffect(() => {
+    if (isMock) return;
+    let alive = true;
+    let busy = false; // 앞 요청이 늦게 와서 새 기록을 덮어쓰지 않게 한 번에 하나만
+    const load = () => {
+      if (busy) return;
+      busy = true;
+      getRequests(false)
+        .then((data) => {
+          if (!alive) return;
+          setRows(data);
+          setError(null);
+        })
+        .catch((e) => alive && setError(`기록을 불러오지 못했어요. (${(e as Error).message})`))
+        .finally(() => {
+          busy = false;
+        });
+    };
+    load();
+    const t = setInterval(load, 10_000);
+    return () => {
+      alive = false;
+      clearInterval(t);
+    };
+  }, [isMock]);
+
+  if (!rows) return <Text style={s.empty}>{error ?? '불러오는 중…'}</Text>;
+  const d = summarizeDay(rows, day);
+  const rate = d.acceptRate == null ? null : Math.round(d.acceptRate * 100);
+  const bars = [
+    { label: '수락', n: d.accepted, color: RED },
+    { label: '거절', n: d.rejected, color: NAVY },
+    { label: '무응답', n: d.noAnswer, color: '#94A3B8' },
+    { label: '취소', n: d.cancelled, color: '#9CA3AF' },
+    { label: '진행 중', n: d.inProgress, color: '#D97706' },
+  ].filter((b) => b.n > 0);
+  const reply = (r: HospitalRequest) => {
+    if (r.respondedAt) return mmss((Date.parse(r.respondedAt) - Date.parse(r.calledAt)) / 1000);
+    return r.status === 'NO_ANSWER' ? '응답 없음' : '-';
+  };
+  const arrival = (r: HospitalRequest) => {
+    const res = dayResult(r.status);
+    if (r.arrivalMismatch === true) return { text: '전달과 차이', red: true };
+    if (r.arrivalMismatch === false) return { text: '전달과 일치', red: false };
+    if (res === '거절' || res === '무응답' || res === '취소') return { text: '다른 병원 이송', red: false, sub: true };
+    return { text: '-', red: false };
+  };
+
+  return (
+    <ScrollView contentContainerStyle={{ padding: 24, gap: 16 }}>
+      <View style={[s.row, { justifyContent: 'space-between' }]}>
+        <Text style={s.recordTitle}>
+          {day.getMonth() + 1}월 {day.getDate()}일 · 00:00 ~ {hhmm(day.toISOString())}
+        </Text>
+        <Text style={s.small}>{isMock ? '시연용 예시 데이터' : error ? '연결 끊김 · 마지막으로 받은 기록' : '10초마다 갱신'}</Text>
+      </View>
+
+      <View style={[s.row, { gap: 16, alignItems: 'stretch' }]}>
+        {[
+          { label: '받은 요청', value: `${d.received}`, unit: '건' },
+          { label: '수용률', value: rate == null ? '-' : `${rate}`, unit: rate == null ? '' : '%', sub: `수락 ${d.accepted}건 (진행 중·취소 제외)`, red: true },
+          { label: '평균 회신 시간', value: d.avgReplySec == null ? '-' : mmss(d.avgReplySec), sub: '제한 2:00' },
+          { label: '담당의 확인 거친 요청', value: d.doctorChecked == null ? '-' : `${d.doctorChecked}`, unit: d.doctorChecked == null ? '' : '건' },
+        ].map((t) => (
+          <View key={t.label} style={[s.card, { flex: 1 }]}>
+            <Text style={s.label}>{t.label}</Text>
+            <Text style={[s.statValue, t.red && { color: RED }]}>
+              {t.value}
+              {!!t.unit && <Text style={{ fontSize: 16, fontWeight: '600' }}> {t.unit}</Text>}
+            </Text>
+            {t.sub && <Text style={s.small}>{t.sub}</Text>}
+          </View>
+        ))}
+      </View>
+
+      <View style={s.card}>
+        <Text style={s.cardTitle}>응답 결과</Text>
+        {d.received === 0 ? (
+          <Text style={s.small}>오늘 받은 요청이 없어요.</Text>
+        ) : (
+          <>
+            <View
+              style={[s.row, { height: 26, borderRadius: 8, overflow: 'hidden' }]}
+              accessibilityLabel={bars.map((b) => `${b.label} ${b.n}건`).join(', ')}>
+              {bars.map((b) => (
+                <View key={b.label} style={{ flex: b.n, height: '100%', backgroundColor: b.color }} />
+              ))}
+            </View>
+            <View style={[s.row, { gap: 16, marginTop: 10 }]}>
+              {bars.map((b) => (
+                <View key={b.label} style={[s.row, { gap: 6 }]}>
+                  <View style={{ width: 12, height: 12, borderRadius: 3, backgroundColor: b.color }} />
+                  <Text style={{ fontSize: 14, color: '#374151' }}>
+                    {b.label} {b.n}건
+                  </Text>
+                </View>
+              ))}
+            </View>
+          </>
+        )}
+      </View>
+
+      <View style={s.card}>
+        <Text style={s.cardTitle}>최근 요청 {d.recent.length}건</Text>
+        <View style={[s.row, s.tableHead]}>
+          {['시각', 'KTAS', '환자', '응답', '회신 시간', '담당의 확인', '도착 후 기록'].map((h, i) => (
+            <Text key={h} style={[s.tableCell, i === 2 && { flex: 2.5 }, { fontWeight: '700', color: SUB, fontSize: 13 }]}>
+              {h}
+            </Text>
+          ))}
+        </View>
+        {d.recent.map((r) => {
+          const res = dayResult(r.status);
+          const a = arrival(r);
+          return (
+            <View key={r.callId} style={[s.row, s.tableRow]}>
+              <Text style={s.tableCell}>{hhmm(r.calledAt)}</Text>
+              <Text style={[s.tableCell, urgent(r) && { color: RED, fontWeight: '700' }]}>{r.ktasLevel ?? '-'}</Text>
+              <Text style={[s.tableCell, { flex: 2.5 }]}>{[title(r), ageSex(r.patient)].filter(Boolean).join(' · ')}</Text>
+              <Text style={[s.tableCell, res === '수락' && { color: RED, fontWeight: '700' }, res !== '수락' && { color: SUB }]}>{res}</Text>
+              <Text style={s.tableCell}>{reply(r)}</Text>
+              <Text style={s.tableCell}>{r.doctorChecked == null ? '-' : r.doctorChecked ? '거침' : '—'}</Text>
+              <Text style={[s.tableCell, a.red && { color: RED, fontWeight: '700' }, a.sub && { color: SUB }]}>{a.text}</Text>
+            </View>
+          );
+        })}
+      </View>
+    </ScrollView>
+  );
+}
+
 const s = StyleSheet.create({
   page: { flex: 1, backgroundColor: BG },
   row: { flexDirection: 'row', alignItems: 'center' },
@@ -667,6 +823,8 @@ const s = StyleSheet.create({
   btnNavy: { backgroundColor: NAVY, color: '#fff', fontWeight: '700', marginTop: 10 },
   btnText: { fontSize: 16, fontWeight: '700', color: NAVY },
   doneText: { fontSize: 20, fontWeight: '800', textAlign: 'center', paddingVertical: 20 },
+  recordTitle: { fontSize: 24, fontWeight: '800', color: NAVY },
+  statValue: { fontSize: 32, fontWeight: '900', color: NAVY, marginTop: 6 },
   countdown: { fontSize: 44, fontWeight: '900', color: RED, lineHeight: 50 },
   prepItem: { backgroundColor: BG, borderRadius: 8, padding: 12, gap: 12, marginBottom: 8 },
   checkbox: { width: 20, height: 20, borderWidth: 1.5, borderColor: '#9CA3AF', borderRadius: 4, textAlign: 'center', color: '#fff', fontWeight: '900', lineHeight: 17 },

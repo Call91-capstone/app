@@ -39,6 +39,9 @@ export interface HospitalRequest {
   arrivalAt?: string | null;
   remainingKm?: number | null;
   respondedAt?: string | null;
+  // TOSS 29: 오늘의 수용 기록용 (없으면 화면에 '-')
+  doctorChecked?: boolean | null; // 한 번이라도 의사 확인 중을 거침
+  arrivalMismatch?: boolean | null; // 도착 후 기록: 전달과 차이 있음 / 일치 / 기록 없음(null)
   policy: { mode: string; initial: number; intervalSec: number | null; step: number | null } | null;
 }
 
@@ -65,8 +68,9 @@ const parseVitals = (v: unknown): Record<string, any> => {
 };
 
 // server 한 줄을 화면 모양으로: 음성 분석 전이면 patient가 null, vitalSigns는 JSON 문자열
-export const getRequests = async () =>
-  (await call<any[]>(`/api/hospitals/${HOSPITAL_ID}/requests?active=true`)).map(
+// active=false: 연락이 간 모든 요청 (오늘의 수용 기록용)
+export const getRequests = async (active = true) =>
+  (await call<any[]>(`/api/hospitals/${HOSPITAL_ID}/requests?active=${active}`)).map(
     (r): HospitalRequest => ({
       ...r,
       patient: r.patient ? { ...EMPTY_PATIENT, ...r.patient, vitalSigns: parseVitals(r.patient.vitalSigns) } : EMPTY_PATIENT,
@@ -139,6 +143,46 @@ export function compareArrival(item: ArrivalItem, sent: unknown, actual: string)
   return pa === ps ? '일치' : pa < ps ? '차이 있음 · 악화' : '차이 있음';
 }
 
+export type DayResult = '수락' | '거절' | '무응답' | '취소' | '진행 중';
+export const dayResult = (status: string): DayResult =>
+  status === 'ACCEPTED' || status === 'SELECTED' ? '수락'
+    : status === 'REJECTED' ? '거절'
+    : status === 'NO_ANSWER' ? '무응답'
+    : status === 'CANCELLED' ? '취소'
+    : '진행 중';
+
+const sameDay = (iso: string, day: Date) => new Date(iso).toDateString() === day.toDateString();
+
+// 오늘의 수용 기록 (목업 4쪽): 그날 받은 요청을 화면에서 집계
+// shortcut: 전체 기록을 받아 화면에서 날짜로 거름, 기록이 많아지면 server에 date 조건을 받기
+export function summarizeDay(rows: HospitalRequest[], day: Date) {
+  const today = rows
+    .filter((r) => r.calledAt && sameDay(r.calledAt, day))
+    .sort((a, b) => Date.parse(b.calledAt) - Date.parse(a.calledAt));
+  const count = (k: DayResult) => today.filter((r) => dayResult(r.status) === k).length;
+  // 회신 시간은 병원이 실제로 답한 건만 (무응답·취소는 빼서 평균이 흐려지지 않게)
+  const replies = today
+    .filter((r) => r.respondedAt && ['수락', '거절', '진행 중'].includes(dayResult(r.status)))
+    .map((r) => (Date.parse(r.respondedAt!) - Date.parse(r.calledAt)) / 1000)
+    .filter((sec) => Number.isFinite(sec) && sec >= 0);
+  const checked = today.filter((r) => r.doctorChecked != null);
+  const answered = count('수락') + count('거절') + count('무응답');
+  return {
+    received: today.length,
+    // 수용률 분모: 결론이 난 요청 (진행 중·취소는 빼야 아직 답 안 한 건이 수용률을 깎지 않음)
+    acceptRate: answered ? count('수락') / answered : null,
+    accepted: count('수락'),
+    rejected: count('거절'),
+    noAnswer: count('무응답'),
+    cancelled: count('취소'),
+    inProgress: count('진행 중'),
+    avgReplySec: replies.length ? replies.reduce((a, b) => a + b, 0) / replies.length : null,
+    // server가 doctorChecked를 주기 전에는 모름(null)
+    doctorChecked: checked.length ? checked.filter((r) => r.doctorChecked).length : null,
+    recent: today.slice(0, 7),
+  };
+}
+
 // 시연용 예시 데이터 (server API가 생기기 전, 또는 server가 없을 때). 가짜 환자만.
 const ago = (sec: number) => new Date(Date.now() - sec * 1000).toISOString();
 const policy2 = { mode: 'PARALLEL', initial: 2, intervalSec: 60, step: 2 };
@@ -181,3 +225,30 @@ export const mockRequests = (): HospitalRequest[] => [
     acceptor: null, parallelCount: 1, policy: { mode: 'PARALLEL', initial: 2, intervalSec: 60, step: 2 },
   },
 ];
+
+// 오늘의 수용 기록 예시 (목업 4쪽 표와 같은 모양, 가짜 환자만)
+export const mockHistory = (): HospitalRequest[] => {
+  const today = new Date();
+  // 오늘 0시~지금 사이에 고르게 (언제 열어도 미래 시각이나 어제 날짜가 나오지 않게)
+  const midnight = new Date(today.getFullYear(), today.getMonth(), today.getDate()).getTime();
+  const at = (f: number) => new Date(midnight + (today.getTime() - midnight) * f).toISOString();
+  const after = (iso: string, sec: number) => new Date(Date.parse(iso) + sec * 1000).toISOString();
+  const row = (
+    callId: number, time: string, ktasLevel: number, category: HospitalRequest['category'], age: number, sex: 'M' | 'F',
+    chiefComplaint: string, status: ServerCallStatus, replySec: number | null, doctorChecked: boolean, arrivalMismatch: boolean | null
+  ): HospitalRequest => ({
+    ...mockRequests()[0],
+    callId, dispatchId: callId, status, ktasLevel, category, calledAt: time,
+    respondedAt: replySec == null ? null : after(time, replySec), doctorChecked, arrivalMismatch,
+    patient: { ...EMPTY_PATIENT, age, sex, chiefComplaint },
+  });
+  return [
+    row(-101, at(0.1), 2, 'SEVERE_TRAUMA', 35, 'M', '다발성 외상', 'NO_ANSWER', null, true, null),
+    row(-102, at(0.25), 3, null, 74, 'F', '고열, 호흡곤란', 'SELECTED', 95, true, false),
+    row(-103, at(0.4), 4, null, 24, 'M', '발목 골절 의심', 'REJECTED', 20, false, null),
+    row(-104, at(0.55), 2, 'STROKE', 66, 'F', '뇌출혈 의심', 'REJECTED', 70, true, null),
+    row(-105, at(0.7), 1, 'CARDIAC_ARREST', 82, 'M', '심정지', 'SELECTED', 12, false, false),
+    row(-106, at(0.85), 3, null, 53, 'F', '복통', 'SELECTED', 35, false, false),
+    row(-107, at(0.97), 2, 'MI', 63, 'M', '가슴 통증', 'SELECTED', 48, true, true),
+  ];
+};
