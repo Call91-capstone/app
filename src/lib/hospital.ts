@@ -12,7 +12,7 @@ export interface HospitalRequest {
   dispatchId: number;
   status: ServerCallStatus;
   ktasLevel: number | null;
-  category: string | null;
+  category: 'CARDIAC_ARREST' | 'SEVERE_TRAUMA' | 'MI' | 'STROKE' | 'OTHER' | null;
   calledAt: string; // ISO
   waitUntil: string | null; // 의사 확인 회신 제한
   etaMin: number | null;
@@ -24,7 +24,7 @@ export interface HospitalRequest {
     sex: string | null;
     chiefComplaint: string | null;
     consciousness: string | null;
-    vitalSigns: Record<string, any> | null;
+    vitalSigns: Record<string, any>; // server는 JSON 문자열로 줌 → getRequests에서 객체로 풂
     cprInProgress: boolean | null;
     medications: string | null;
     surgeryHistory: string | null;
@@ -44,8 +44,28 @@ async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
   return (text ? JSON.parse(text) : undefined) as T;
 }
 
-export const getRequests = () =>
-  call<HospitalRequest[]>(`/api/hospitals/${HOSPITAL_ID}/requests?active=true`);
+const EMPTY_PATIENT: HospitalRequest['patient'] = {
+  age: null, sex: null, chiefComplaint: null, consciousness: null, vitalSigns: {},
+  cprInProgress: null, medications: null, surgeryHistory: null, onsetAt: null,
+};
+
+const parseVitals = (v: unknown): Record<string, any> => {
+  if (v && typeof v === 'object') return v as Record<string, any>;
+  try {
+    return typeof v === 'string' ? JSON.parse(v) ?? {} : {};
+  } catch {
+    return {};
+  }
+};
+
+// server 한 줄을 화면 모양으로: 음성 분석 전이면 patient가 null, vitalSigns는 JSON 문자열
+export const getRequests = async () =>
+  (await call<any[]>(`/api/hospitals/${HOSPITAL_ID}/requests?active=true`)).map(
+    (r): HospitalRequest => ({
+      ...r,
+      patient: r.patient ? { ...EMPTY_PATIENT, ...r.patient, vitalSigns: parseVitals(r.patient.vitalSigns) } : EMPTY_PATIENT,
+    })
+  );
 
 export const respond = (callId: number, result: HospitalResponse, acceptor: string | null) =>
   call<void>(`/api/hospitals/${HOSPITAL_ID}/calls/${callId}/response`, {
@@ -59,7 +79,7 @@ const ago = (sec: number) => new Date(Date.now() - sec * 1000).toISOString();
 const policy2 = { mode: 'PARALLEL', initial: 2, intervalSec: 60, step: 2 };
 export const mockRequests = (): HospitalRequest[] => [
   {
-    callId: -1, dispatchId: -1, status: 'DIALING', ktasLevel: 2, category: '급성심근경색',
+    callId: -1, dispatchId: -1, status: 'DIALING', ktasLevel: 2, category: 'MI',
     calledAt: ago(42), waitUntil: null, etaMin: 9, distanceKm: 3.2,
     teamName: '진주 북부 3팀', paramedicName: '김민준',
     patient: {
@@ -72,7 +92,7 @@ export const mockRequests = (): HospitalRequest[] => [
     acceptor: null, parallelCount: 2, policy: policy2,
   },
   {
-    callId: -2, dispatchId: -2, status: 'DOCTOR_CHECKING', ktasLevel: 2, category: '뇌졸중',
+    callId: -2, dispatchId: -2, status: 'DOCTOR_CHECKING', ktasLevel: 2, category: 'STROKE',
     calledAt: ago(30), waitUntil: new Date(Date.now() + 75_000).toISOString(), etaMin: 14, distanceKm: 6.8,
     teamName: '진주 중부 1팀', paramedicName: '이서연',
     patient: {

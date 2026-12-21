@@ -10,12 +10,13 @@ const RED = '#C62828';
 const BG = '#F3F4F6';
 const SUB = '#6B7280';
 const KTAS_NAME: Record<number, string> = { 1: '소생', 2: '긴급', 3: '응급', 4: '준응급', 5: '비응급' };
-// 필요 진료: 4대 응급 상황별 (AI CLAUDE.md 6절). 그 밖은 표시 안 함
-const NEED: Record<string, string> = {
-  급성심근경색: '심혈관 중재시술',
-  뇌졸중: '뇌졸중 치료 (혈전 제거)',
-  중증외상: '외상 수술',
-  심정지: '소생술 · 소생실',
+// server EmergencyCategory 코드 → 화면 이름, 필요 진료 (4대 응급 상황, AI CLAUDE.md 6절)
+const CATEGORY: Record<string, { name: string; need: string | null }> = {
+  CARDIAC_ARREST: { name: '심정지', need: '소생술 · 소생실' },
+  SEVERE_TRAUMA: { name: '중증외상', need: '외상 수술' },
+  MI: { name: '급성심근경색', need: '심혈관 중재시술' },
+  STROKE: { name: '뇌졸중', need: '뇌졸중 치료 (혈전 제거)' },
+  OTHER: { name: '기타', need: null },
 };
 const DONE = new Set(['ACCEPTED', 'SELECTED']);
 const HOSPITAL_NAME = process.env.EXPO_PUBLIC_HOSPITAL_NAME ?? '응급의료센터';
@@ -27,7 +28,8 @@ const ageSex = (p: HospitalRequest['patient'], long = false) =>
   [p.age != null ? `${Math.floor(p.age / 10) * 10}대` : null, p.sex === 'M' ? (long ? '남성' : '남') : p.sex === 'F' ? (long ? '여성' : '여') : null]
     .filter(Boolean)
     .join(' ');
-const title = (r: HospitalRequest) => (r.category && r.category !== '기타' ? `${r.category} 의심` : r.patient.chiefComplaint ?? '응급환자');
+const title = (r: HospitalRequest) =>
+  r.category && r.category !== 'OTHER' && CATEGORY[r.category] ? `${CATEGORY[r.category].name} 의심` : r.patient.chiefComplaint ?? '응급환자';
 const ktasLabel = (r: HospitalRequest) => (r.ktasLevel ? `KTAS ${r.ktasLevel} · ${KTAS_NAME[r.ktasLevel]}` : 'KTAS 미입력');
 const urgent = (r: HospitalRequest) => (r.ktasLevel ?? 9) <= 2;
 
@@ -50,6 +52,8 @@ export default function HospitalDashboard() {
   const [staff, setStaff] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // server 진행 목록은 거절한 요청을 빼므로, 방금 내가 답한 요청이 사라지면 그 결과를 보여 준다
+  const [lastAnswer, setLastAnswer] = useState<{ callId: number; result: HospitalResponse } | null>(null);
   const loading = useRef(false);
 
   const load = useCallback(async () => {
@@ -104,6 +108,7 @@ export default function HospitalDashboard() {
     setBusy(true);
     try {
       await respond(sel.callId, result, acceptor);
+      setLastAnswer({ callId: sel.callId, result });
     } catch (e) {
       setError(`응답을 보내지 못했어요. 다시 눌러 주세요. (${(e as Error).message})`);
       return;
@@ -176,7 +181,7 @@ export default function HospitalDashboard() {
                   <Text style={s.listTitle}>{title(r)}</Text>
                   <Text style={s.listLine}>{[ageSex(r.patient), r.patient.chiefComplaint].filter(Boolean).join(' · ')}</Text>
                   <Text style={s.small}>
-                    {[r.etaMin != null && `도착 예정 ${r.etaMin}분`, r.distanceKm != null && `${r.distanceKm}km`, r.teamName].filter(Boolean).join(' · ')}
+                    {[r.etaMin != null && `도착 예정 ${r.etaMin}분`, r.distanceKm != null && `${r.distanceKm.toFixed(1)}km`, r.teamName].filter(Boolean).join(' · ')}
                   </Text>
                 </Pressable>
               );
@@ -184,7 +189,11 @@ export default function HospitalDashboard() {
           </View>
 
           {!sel ? (
-            <Text style={[s.empty, { flex: 1 }]}>보던 요청이 목록에서 빠졌어요 (다른 병원 확정 또는 취소). 왼쪽에서 다시 골라 주세요.</Text>
+            <Text style={[s.empty, { flex: 1 }]}>
+              {lastAnswer?.callId === selectedId && lastAnswer?.result === 'REJECTED'
+                ? '거절을 전달했어요. 구급대는 다음 병원으로 연결돼요.'
+                : '보던 요청이 진행 목록에서 빠졌어요 (다른 병원 확정·취소 또는 시간 초과). 왼쪽에서 다시 골라 주세요.'}
+            </Text>
           ) : (
           <>
           {/* 가운데: 환자 상세 */}
@@ -245,7 +254,7 @@ export default function HospitalDashboard() {
 }
 
 function Detail({ r, now }: { r: HospitalRequest; now: number }) {
-  const v = r.patient.vitalSigns ?? {};
+  const v = r.patient.vitalSigns;
   // 빨간 글씨: NEWS2 한 항목 3점 (목업에서 혈압 90/60, SpO₂ 91%가 빨강)
   const score = Object.fromEntries(
     news2({ ...v, consciousness: r.patient.consciousness }).params.map((p) => [p.key, p.score])
@@ -265,7 +274,7 @@ function Detail({ r, now }: { r: HospitalRequest; now: number }) {
     ['복용 약', r.patient.medications],
     ['수술 이력', r.patient.surgeryHistory],
     ['CPR', r.patient.cprInProgress == null ? null : r.patient.cprInProgress ? '시행 중' : '없음'],
-    ['필요 진료', r.category ? NEED[r.category] : null],
+    ['필요 진료', r.category ? CATEGORY[r.category]?.need : null],
   ];
   const speech = (globalThis as any).speechSynthesis as SpeechSynthesis | undefined;
   useEffect(() => () => speech?.cancel(), [speech]); // 다른 환자로 바꾸면 앞 환자 브리핑을 멈춤
@@ -294,7 +303,7 @@ function Detail({ r, now }: { r: HospitalRequest; now: number }) {
           {[
             [r.teamName, r.paramedicName && `${r.paramedicName} 구급대원`].filter(Boolean).join(' '),
             `${hhmm(r.calledAt)} 수신`,
-            r.etaMin != null && `도착 예정 ${r.etaMin}분${r.distanceKm != null ? ` (${r.distanceKm}km)` : ''}`,
+            r.etaMin != null && `도착 예정 ${r.etaMin}분${r.distanceKm != null ? ` (${r.distanceKm.toFixed(1)}km)` : ''}`,
           ]
             .filter(Boolean)
             .join(' · ')}
@@ -330,7 +339,7 @@ function Detail({ r, now }: { r: HospitalRequest; now: number }) {
         <Text style={s.small}>AI가 정리한 정보 · 구급대원 확인 완료</Text>
       </View>
 
-      {r.parallelCount != null && (
+      {!!r.parallelCount && (
         <View style={[s.card, { backgroundColor: '#E8EBF2' }]}>
           <Text style={[s.cardTitle, { marginBottom: 6 }]}>이 환자는 병원 {r.parallelCount}곳에 동시 요청 중</Text>
           <Text style={s.small}>
