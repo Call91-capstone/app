@@ -6,6 +6,7 @@ import {
   TabTriggerSlotProps,
   TabListProps,
 } from 'expo-router/ui';
+import { usePathname } from 'expo-router';
 import { SymbolView } from 'expo-symbols';
 import { Pressable, useColorScheme, View, StyleSheet } from 'react-native';
 
@@ -27,6 +28,8 @@ export default function AppTabs() {
           <TabTrigger name="explore" href="/explore" asChild>
             <TabButton>Explore</TabButton>
           </TabTrigger>
+          {/* 병원 대시보드: 탭 버튼 없이 주소(/hospital)로만 연다 */}
+          <TabTrigger name="hospital" href="/hospital" />
         </CustomTabList>
       </TabList>
     </Tabs>
@@ -49,10 +52,12 @@ export function TabButton({ children, isFocused, ...props }: TabTriggerSlotProps
 
 export function CustomTabList(props: TabListProps) {
   const scheme = useColorScheme();
+  const pathname = usePathname();
   const colors = Colors[scheme === 'dark' ? 'dark' : 'light'];
 
+  // 병원 대시보드는 자체 헤더가 있어 위에 뜨는 탭 바를 숨긴다 (트리거는 남겨야 주소로 열림)
   return (
-    <View {...props} style={styles.tabListContainer}>
+    <View {...props} style={[styles.tabListContainer, pathname.startsWith('/hospital') && { display: 'none' }]}>
       <ThemedView type="backgroundElement" style={styles.innerContainer}>
         <ThemedText type="smallBold" style={styles.brandText}>
           Expo Starter

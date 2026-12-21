@@ -17,6 +17,14 @@ app (Expo) ↔ server (Spring, 8080) ↔ AI (Python, 8000) ↔ 병원(팀원 폰
 | 3/4 병원 선택 | 수락한 병원 순위 | 가까운 순. **수락자(성함·직책, 음성 인식 그대로)**를 초록 상자로 표시. 길게 눌러 선택 → 직통 연결 |
 | 4/4 이송 | 경로·직통 통화 | 선택한 병원, 수락자, 이송 종료 |
 
+## 병원(응급실) 대시보드 — PC 웹 (`src/app/hospital.tsx`)
+
+목업 "콜나인원 병원 대시보드" 1쪽: 요청 목록(위급한 순) · 환자 상세 · AI 음성 브리핑 · 수락 / 의사 확인 후 회신 / 거절.
+```bash
+EXPO_PUBLIC_API_URL=http://localhost:8080 EXPO_PUBLIC_HOSPITAL_ID=2 EXPO_PUBLIC_HOSPITAL_NAME="○○병원 응급의료센터" npx expo start --web
+```
+브라우저에서 `http://localhost:8081/hospital`. server에 병원 API(Backend TOSS 26절)가 없으면 **시연용 예시 데이터**(주황 표시)로 뜨고, 실제 데이터를 받은 뒤 끊기면 예시로 바꾸지 않고 "연결 끊김"을 띄운다.
+
 ## 폴더
 
 ```
